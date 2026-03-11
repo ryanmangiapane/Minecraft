@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Minecraft</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { overflow: hidden; background: #000; font-family: 'Segoe UI', sans-serif; }
+        canvas { display: block; }
+
+        #crosshair {
+            position: fixed;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            width: 24px; height: 24px;
+            pointer-events: none;
+            z-index: 10;
+        }
+        #crosshair::before, #crosshair::after {
+            content: '';
+            position: absolute;
+            background: rgba(255,255,255,0.7);
+        }
+        #crosshair::before {
+            width: 2px; height: 24px;
+            left: 11px; top: 0;
+        }
+        #crosshair::after {
+            width: 24px; height: 2px;
+            top: 11px; left: 0;
+        }
+
+        #overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.75);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 20;
+            color: #fff;
+        }
+        #overlay h1 {
+            font-size: 48px;
+            margin-bottom: 16px;
+            letter-spacing: 4px;
+            text-shadow: 2px 2px 0 #000;
+        }
+        #overlay p {
+            font-size: 18px;
+            opacity: 0.8;
+        }
+
+        /* ——— Hotbar ——— */
+        #hud {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 2px;
+            z-index: 10;
+            pointer-events: none;
+        }
+        .hotbar-slot {
+            width: 48px; height: 48px;
+            border: 2px solid rgba(120,120,120,0.6);
+            background: rgba(0,0,0,0.55);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+        .hotbar-slot.active {
+            border-color: #fff;
+            background: rgba(255,255,255,0.12);
+        }
+        .hotbar-block {
+            width: 30px; height: 30px;
+            border-radius: 2px;
+        }
+        .slot-count {
+            position: absolute;
+            bottom: 1px; right: 3px;
+            font-size: 11px;
+            color: #fff;
+            text-shadow: 1px 1px 0 #000;
+            font-weight: bold;
+            pointer-events: none;
+        }
+        .slot-number {
+            position: absolute;
+            top: 1px; left: 3px;
+            font-size: 9px;
+            color: rgba(255,255,255,0.4);
+            pointer-events: none;
+        }
+
+        /* ——— Debug ——— */
+        #debug {
+            position: fixed;
+            top: 10px; left: 10px;
+            color: #fff;
+            font-family: monospace;
+            font-size: 13px;
+            z-index: 10;
+            pointer-events: none;
+            text-shadow: 1px 1px 0 #000;
+            line-height: 1.6;
+        }
+
+        /* ——— Inventory & Crafting UI ——— */
+        #inventory-screen {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.72);
+            display: none;
+            justify-content: center;
+            align-items: center;
+            z-index: 30;
+        }
+        #inventory-screen.open { display: flex; }
+
+        .inv-panel {
+            background: #c6c6c6;
+            border: 3px solid #555;
+            border-top-color: #fff;
+            border-left-color: #fff;
+            padding: 12px;
+            min-width: 340px;
+            user-select: none;
+        }
+        .inv-title {
+            font-size: 15px;
+            font-weight: bold;
+            color: #3f3f3f;
+            margin-bottom: 8px;
+            text-align: center;
+        }
+
+        .inv-grid {
+            display: grid;
+            gap: 2px;
+            margin-bottom: 8px;
+        }
+        .inv-grid.hotbar-grid {
+            grid-template-columns: repeat(9, 40px);
+            margin-top: 6px;
+            padding-top: 8px;
+            border-top: 2px solid #888;
+        }
+        .inv-grid.backpack-grid {
+            grid-template-columns: repeat(9, 40px);
+        }
+        .inv-grid.craft-grid-2 {
+            grid-template-columns: repeat(2, 40px);
+            justify-content: center;
+        }
+        .inv-grid.craft-grid-3 {
+            grid-template-columns: repeat(3, 40px);
+            justify-content: center;
+        }
+
+        .inv-slot {
+            width: 40px; height: 40px;
+            background: #8b8b8b;
+            border: 2px solid #555;
+            border-top-color: #373737;
+            border-left-color: #373737;
+            border-bottom-color: #fff;
+            border-right-color: #fff;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            cursor: pointer;
+        }
+        .inv-slot:hover {
+            background: #a0a0a0;
+        }
+        .inv-slot .item-icon {
+            width: 28px; height: 28px;
+            border-radius: 2px;
+        }
+        .inv-slot .inv-count {
+            position: absolute;
+            bottom: 0; right: 2px;
+            font-size: 11px;
+            font-weight: bold;
+            color: #fff;
+            text-shadow: 1px 1px 0 #333;
+        }
+
+        /* Crafting layout */
+        .craft-area {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            margin: 8px 0;
+        }
+        .craft-arrow {
+            font-size: 28px;
+            color: #555;
+            padding: 0 4px;
+        }
+        .craft-result {
+            width: 48px; height: 48px;
+            background: #8b8b8b;
+            border: 2px solid #555;
+            border-top-color: #373737;
+            border-left-color: #373737;
+            border-bottom-color: #fff;
+            border-right-color: #fff;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            cursor: pointer;
+        }
+        .craft-result:hover {
+            background: #a8a050;
+        }
+        .craft-result .item-icon {
+            width: 32px; height: 32px;
+            border-radius: 2px;
+        }
+        .craft-result .inv-count {
+            position: absolute;
+            bottom: 0; right: 2px;
+            font-size: 12px;
+            font-weight: bold;
+            color: #fff;
+            text-shadow: 1px 1px 0 #333;
+        }
+
+        /* Furnace layout */
+        .furnace-area {
+            display: none;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            margin: 8px 0;
+        }
+        .furnace-area.open { display: flex; }
+        .furnace-column {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            align-items: center;
+        }
+        .furnace-slot {
+            width: 40px; height: 40px;
+            background: #8b8b8b;
+            border: 2px solid #555;
+            border-top-color: #373737;
+            border-left-color: #373737;
+            border-bottom-color: #fff;
+            border-right-color: #fff;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            cursor: pointer;
+        }
+        .furnace-slot .inv-count {
+            position: absolute;
+            bottom: 0; right: 2px;
+            font-size: 11px;
+            font-weight: bold;
+            color: #fff;
+            text-shadow: 1px 1px 0 #333;
+        }
+        .furnace-progress {
+            width: 54px;
+            height: 8px;
+            background: #555;
+            border: 1px solid #222;
+            position: relative;
+            overflow: hidden;
+        }
+        .furnace-progress-fill {
+            height: 100%;
+            width: 0%;
+            background: #ffae42;
+            transition: width 0.1s linear;
+        }
+        .furnace-fire {
+            width: 16px;
+            height: 16px;
+            position: relative;
+            background: #222;
+            border: 1px solid #111;
+            overflow: hidden;
+        }
+        .furnace-fire-fill {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            width: 100%;
+            height: 0%;
+            background: linear-gradient(to top, #ff5a00, #ffcc55);
+            transition: height 0.1s linear;
+        }
+
+        /* Tooltip */
+        .tooltip {
+            position: fixed;
+            background: rgba(20,0,30,0.92);
+            color: #fff;
+            padding: 4px 8px;
+            font-size: 13px;
+            border: 1px solid #5030a0;
+            pointer-events: none;
+            z-index: 50;
+            white-space: nowrap;
+            display: none;
+        }
+
+        /* Held item on cursor */
+        #cursor-item {
+            position: fixed;
+            pointer-events: none;
+            z-index: 40;
+            display: none;
+        }
+        #cursor-item .item-icon { width: 32px; height: 32px; border-radius: 2px; }
+        #cursor-item .inv-count {
+            position: absolute; bottom: -2px; right: -2px;
+            font-size: 11px; font-weight: bold;
+            color: #fff; text-shadow: 1px 1px 0 #333;
+        }
+
+        /* ——— Health & Hunger Bars ——— */
+        #status-bars {
+            position: fixed;
+            bottom: 74px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            justify-content: space-between;
+            width: 390px;
+            z-index: 10;
+            pointer-events: none;
+        }
+        #health-bar, #hunger-bar {
+            display: flex;
+            gap: 1px;
+        }
+        #hunger-bar { flex-direction: row-reverse; }
+
+        .heart, .shank {
+            width: 16px; height: 16px;
+            position: relative;
+            image-rendering: pixelated;
+        }
+        /* Hearts: Unicode based with text shadow for MC look */
+        .heart::after, .shank::after {
+            position: absolute;
+            top: 0; left: 0;
+            font-size: 16px;
+            line-height: 16px;
+            text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000;
+        }
+        .heart::after { content: '♥'; color: #555; }
+        .heart.full::after { color: #e02020; }
+        .heart.half::after { color: #e02020; text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000; }
+        .heart.half::before {
+            content: '♥';
+            position: absolute; top: 0; left: 0;
+            font-size: 16px; line-height: 16px;
+            color: #555;
+            text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000;
+            clip-path: inset(0 50% 0 0);
+            z-index: -1;
+        }
+        .shank::after { content: '🍖'; font-size: 13px; color: #555; filter: saturate(0) brightness(0.5); }
+        .shank.full::after { filter: none; }
+        .shank.half::after { filter: saturate(0.4) brightness(0.7); }
+
+        /* Low health animation */
+        @keyframes heartBeat {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.25); }
+        }
+        .heart.low { animation: heartBeat 0.4s infinite; }
+
+        /* ——— Damage Flash ——— */
+        #damage-flash {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: radial-gradient(ellipse at center, transparent 40%, rgba(180, 0, 0, 0.6) 100%);
+            pointer-events: none;
+            z-index: 15;
+            opacity: 0;
+            transition: opacity 0.05s;
+        }
+
+        /* ——— Burn Overlay ——— */
+        #burn-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: radial-gradient(ellipse at center, transparent 35%, rgba(255, 90, 0, 0.6) 100%);
+            pointer-events: none;
+            z-index: 14;
+            opacity: 0;
+            transition: opacity 0.08s linear;
+        }
+
+        /* ——— Death Screen ——— */
+        #death-screen {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(120, 0, 0, 0.65);
+            display: none;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 25;
+        }
+        #death-screen.open { display: flex; }
+        #death-screen h1 {
+            font-size: 52px;
+            color: #fff;
+            letter-spacing: 3px;
+            margin-bottom: 32px;
+            text-shadow: 2px 2px 0 #400;
+        }
+        #respawn-btn {
+            padding: 10px 36px;
+            font-size: 20px;
+            background: #555;
+            color: #fff;
+            border: 2px solid #888;
+            border-top-color: #aaa;
+            border-left-color: #aaa;
+            cursor: pointer;
+            letter-spacing: 1px;
+        }
+        #respawn-btn:hover {
+            background: #777;
+        }
+
+        /* ——— Mining Progress Bar ——— */
+        #mine-progress-bar {
+            position: fixed;
+            top: 50%; left: 50%;
+            transform: translate(-50%, 20px);
+            width: 80px; height: 6px;
+            background: rgba(0,0,0,0.5);
+            border: 1px solid rgba(255,255,255,0.3);
+            z-index: 10;
+            pointer-events: none;
+            display: none;
+        }
+        #mine-progress-bar.active { display: block; }
+        #mine-progress-fill {
+            height: 100%;
+            background: #fff;
+            width: 0%;
+            transition: width 0.05s linear;
+        }
+
+        /* ——— Water Overlay ——— */
+        #water-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(30, 60, 180, 0.25);
+            pointer-events: none;
+            z-index: 9;
+            display: none;
+        }
+        #water-overlay.active { display: block; }
+
+        /* ——— Cave Darkness Overlay ——— */
+        #cave-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0, 0, 0, 1);
+            pointer-events: none;
+            z-index: 8;
+            opacity: 0;
+            transition: opacity 0.2s linear;
+        }
+
+        /* ——— Night Overlay ——— */
+        #night-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0, 0, 20, 1);
+            pointer-events: none;
+            z-index: 8;
+            opacity: 0;
+            transition: opacity 2s;
+        }
+
+        /* ——— Sleep Overlay ——— */
+        #sleep-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0, 0, 0, 0.85);
+            display: none;
+            justify-content: center;
+            align-items: center;
+            z-index: 22;
+            pointer-events: none;
+        }
+        .sleep-text {
+            color: #fff;
+            font-size: 28px;
+            letter-spacing: 2px;
+            opacity: 0.7;
+            animation: sleepPulse 2s ease-in-out infinite;
+        }
+        @keyframes sleepPulse {
+            0%, 100% { opacity: 0.4; }
+            50% { opacity: 0.9; }
+        }
+
+        /* ——— Recipe Book ——— */
+        .recipe-book-btn {
+            display: block;
+            margin: 6px auto 0;
+            padding: 4px 14px;
+            font-size: 12px;
+            font-weight: bold;
+            background: #6a994e;
+            color: #fff;
+            border: 2px solid #4a7a2e;
+            border-top-color: #8abb6e;
+            border-left-color: #8abb6e;
+            cursor: pointer;
+            letter-spacing: 0.5px;
+        }
+        .recipe-book-btn:hover { background: #7ab05e; }
+        .recipe-book-btn.active { background: #c47030; border-color: #a05020; border-top-color: #e09050; border-left-color: #e09050; }
+
+        #recipe-book {
+            display: none;
+            position: absolute;
+            right: calc(100% + 8px);
+            top: 0;
+            width: 280px;
+            max-height: 100%;
+            background: #c6c6c6;
+            border: 3px solid #555;
+            border-top-color: #fff;
+            border-left-color: #fff;
+            padding: 8px;
+            overflow-y: auto;
+        }
+        #recipe-book.open { display: block; }
+
+        .recipe-book-title {
+            font-size: 14px;
+            font-weight: bold;
+            color: #3f3f3f;
+            margin-bottom: 6px;
+            text-align: center;
+        }
+
+        .recipe-book-search {
+            width: 100%;
+            padding: 4px 8px;
+            margin-bottom: 8px;
+            font-size: 12px;
+            border: 2px inset #888;
+            background: #fff;
+            outline: none;
+        }
+
+        .recipe-entry {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px;
+            margin-bottom: 4px;
+            background: #b0b0b0;
+            border: 1px solid #999;
+            cursor: pointer;
+            border-radius: 2px;
+        }
+        .recipe-entry:hover { background: #c0c0a0; }
+
+        .recipe-mini-grid {
+            display: grid;
+            gap: 1px;
+            flex-shrink: 0;
+        }
+        .recipe-mini-grid.grid-1 { grid-template-columns: repeat(1, 20px); }
+        .recipe-mini-grid.grid-2 { grid-template-columns: repeat(2, 20px); }
+        .recipe-mini-grid.grid-3 { grid-template-columns: repeat(3, 20px); }
+
+        .recipe-mini-slot {
+            width: 20px; height: 20px;
+            background: #8b8b8b;
+            border: 1px solid #666;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .recipe-mini-slot .item-icon {
+            width: 16px; height: 16px;
+        }
+
+        .recipe-arrow {
+            font-size: 16px;
+            color: #555;
+            flex-shrink: 0;
+        }
+
+        .recipe-result-slot {
+            width: 28px; height: 28px;
+            background: #8b8b8b;
+            border: 2px solid #555;
+            border-top-color: #373737;
+            border-left-color: #373737;
+            border-bottom-color: #fff;
+            border-right-color: #fff;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            flex-shrink: 0;
+        }
+        .recipe-result-slot .item-icon { width: 22px; height: 22px; }
+        .recipe-result-slot .recipe-count {
+            position: absolute;
+            bottom: -1px; right: 1px;
+            font-size: 9px;
+            font-weight: bold;
+            color: #fff;
+            text-shadow: 1px 1px 0 #333;
+        }
+
+        .recipe-name {
+            font-size: 11px;
+            color: #3f3f3f;
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .recipe-category {
+            font-size: 12px;
+            font-weight: bold;
+            color: #555;
+            margin: 8px 0 4px;
+            padding-bottom: 2px;
+            border-bottom: 1px solid #999;
+        }
+
+        /* position inv-panel relatively for the recipe book to anchor to */
+        .inv-panel { position: relative; }
+
+        /* ——— XP Bar ——— */
+        #xp-bar-container {
+            position: fixed;
+            bottom: 58px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 360px;
+            z-index: 10;
+            pointer-events: none;
+            text-align: center;
+        }
+        #xp-bar {
+            width: 100%;
+            height: 4px;
+            background: rgba(0, 0, 0, 0.5);
+            border: 1px solid rgba(255,255,255,0.15);
+        }
+        #xp-fill {
+            height: 100%;
+            width: 0%;
+            background: #7dff4a;
+            transition: width 0.15s linear;
+        }
+        #xp-level {
+            font-size: 11px;
+            color: #7dff4a;
+            text-shadow: 1px 1px 0 #000, -1px -1px 0 #000;
+            font-weight: bold;
+            margin-top: 1px;
+        }
+
+        /* ——— Armor Bar ——— */
+        #armor-bar {
+            position: fixed;
+            bottom: 98px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: none;
+            gap: 1px;
+            z-index: 10;
+            pointer-events: none;
+            width: 180px;
+            justify-content: flex-start;
+        }
+        .armor-icon {
+            width: 16px; height: 16px;
+            position: relative;
+        }
+        .armor-icon::after {
+            content: '🛡';
+            font-size: 13px;
+            position: absolute; top: 0; left: 0;
+            filter: saturate(0) brightness(0.4);
+        }
+        .armor-icon.full::after { filter: none; }
+        .armor-icon.half::after { filter: saturate(0.4) brightness(0.7); }
+
+        /* ——— Nether Overlay ——— */
+        #nether-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(120, 20, 0, 0.15);
+            pointer-events: none;
+            z-index: 8;
+            display: none;
+        }
+
+        /* ——— Portal Overlay ——— */
+        #portal-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(80, 0, 160, 0.4);
+            pointer-events: none;
+            z-index: 16;
+            opacity: 0;
+            transition: opacity 0.5s;
+        }
+    </style>
+</head>
+<body>
+    <div id="crosshair"></div>
+    <div id="overlay">
+        <h1>MINECRAFT</h1>
+        <p>Click to play</p>
+        <p style="margin-top:8px; font-size:14px; opacity:0.5;">
+            WASD = Move &nbsp;|&nbsp; Space = Jump &nbsp;|&nbsp; Mouse = Look &nbsp;|&nbsp; Shift = Sprint<br>
+            Left/Right Click = Break/Place &nbsp;|&nbsp; 1-9 = Hotbar &nbsp;|&nbsp; E = Inventory<br>
+            Right-click Crafting Table = 3x3 Crafting &nbsp;|&nbsp; Right-click Furnace = Smelt<br>
+            Right-click with food = Eat &nbsp;|&nbsp; Right-click with armor = Equip<br>
+            Right-click Bed at night = Sleep &nbsp;|&nbsp; Flint &amp; Steel = Light Nether Portal<br>
+            Stand in portal 3s = Travel to Nether &nbsp;|&nbsp; Left-click mobs = Attack
+        </p>
+    </div>
+    <div id="hud"></div>
+    <div id="status-bars">
+        <div id="health-bar"></div>
+        <div id="hunger-bar"></div>
+    </div>
+    <div id="armor-bar"></div>
+    <div id="xp-bar-container">
+        <div id="xp-bar"><div id="xp-fill"></div></div>
+        <div id="xp-level"></div>
+    </div>
+    <div id="damage-flash"></div>
+    <div id="burn-overlay"></div>
+    <div id="water-overlay"></div>
+    <div id="cave-overlay"></div>
+    <div id="night-overlay"></div>
+    <div id="sleep-overlay">
+        <div class="sleep-text">Sleeping...</div>
+    </div>
+    <div id="mine-progress-bar"><div id="mine-progress-fill"></div></div>
+    <div id="debug"></div>
+
+    <!-- Death Screen -->
+    <div id="death-screen">
+        <h1>You Died!</h1>
+        <button id="respawn-btn">Respawn</button>
+    </div>
+
+    <!-- Inventory / Crafting screen -->
+    <div id="inventory-screen">
+        <div class="inv-panel" id="inv-panel">
+            <div class="inv-title" id="inv-title">Inventory</div>
+
+            <div class="craft-area" id="craft-area">
+                <div class="inv-grid craft-grid-2" id="craft-grid"></div>
+                <div class="craft-arrow">&#10132;</div>
+                <div class="craft-result" id="craft-result"></div>
+            </div>
+
+            <div class="furnace-area" id="furnace-area">
+                <div class="furnace-column">
+                    <div class="furnace-slot" id="furnace-input"></div>
+                    <div class="furnace-fire"><div class="furnace-fire-fill" id="furnace-fire-fill"></div></div>
+                    <div class="furnace-slot" id="furnace-fuel"></div>
+                </div>
+                <div class="furnace-progress"><div class="furnace-progress-fill" id="furnace-progress-fill"></div></div>
+                <div class="furnace-column">
+                    <div class="furnace-slot" id="furnace-output"></div>
+                </div>
+            </div>
+
+            <div class="inv-grid backpack-grid" id="backpack-grid"></div>
+            <div class="inv-grid hotbar-grid" id="inv-hotbar-grid"></div>
+
+            <button class="recipe-book-btn" id="recipe-book-btn">&#128214; Recipes</button>
+
+            <div id="recipe-book">
+                <div class="recipe-book-title">Recipe Book</div>
+                <input type="text" class="recipe-book-search" id="recipe-search" placeholder="Search recipes..." />
+                <div id="recipe-list"></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="tooltip" id="tooltip"></div>
+    <div id="cursor-item"></div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.163.0/build/three.module.js"
+        }
+    }
+    </script>
+    <script type="module" src="src/main.js"></script>
+</body>
+</html>
