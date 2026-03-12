@@ -379,7 +379,7 @@ export class NatureRenderer {
 
     // ─── Grass LOD updates ───────────────────────────────────────────
     _updateGrassLods() {
-        const MAX_REBUILDS = 6; // max grass rebuilds per LOD check
+        const MAX_REBUILDS = 2; // max grass rebuilds per LOD check
         let rebuilds = 0;
 
         // Collect chunks needing LOD change, sorted by distance (nearest first)

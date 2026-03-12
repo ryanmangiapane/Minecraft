@@ -1282,8 +1282,25 @@ export class Player {
         }
 
         // ——— Crouching ———
-        const isCrouching = this.keys.crouch && this.onGround && !this.inWater;
-        this._isCrouching = isCrouching;
+        // Explicit state transitions — adjust position.y to keep feet anchored
+        const wantsCrouch = this.keys.crouch && !this.inWater;
+        if (wantsCrouch && !this._isCrouching) {
+            // Enter crouch: lower eye position so feet stay on the ground
+            this._isCrouching = true;
+            this.position.y -= (PLAYER_HEIGHT - PLAYER_CROUCH_HEIGHT);
+        } else if (!wantsCrouch && this._isCrouching) {
+            // Leave crouch: raise eye position (check headroom first)
+            const raisedY = this.position.y + (PLAYER_HEIGHT - PLAYER_CROUCH_HEIGHT);
+            // Temporarily pretend we're standing to test collision
+            this._isCrouching = false;
+            if (!this.collides(this.position.x, raisedY, this.position.z)) {
+                this.position.y = raisedY;
+            } else {
+                // Head bonk — stay crouched
+                this._isCrouching = true;
+            }
+        }
+        const isCrouching = this._isCrouching;
         const currentHeight = isCrouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
 
         // ——— Movement ———
@@ -1450,13 +1467,9 @@ export class Player {
         }
 
         // ——— Camera ———
-        // When crouching, eye level is at position.y - (fullHeight - crouchHeight)
-        const targetCamY = isCrouching
-            ? this.position.y - (PLAYER_HEIGHT - PLAYER_CROUCH_HEIGHT)
-            : this.position.y;
-        // Smooth the camera transition
-        if (this._prevCamY === undefined) this._prevCamY = targetCamY;
-        this._prevCamY += (targetCamY - this._prevCamY) * Math.min(1, dt * 12);
+        // Smooth camera for crouch transitions
+        if (this._prevCamY === undefined) this._prevCamY = this.position.y;
+        this._prevCamY += (this.position.y - this._prevCamY) * Math.min(1, dt * 14);
         this.camera.position.set(this.position.x, this._prevCamY, this.position.z);
         const euler = new THREE.Euler(this.rotation.pitch, this.rotation.yaw, 0, 'YXZ');
         this.camera.quaternion.setFromEuler(euler);
