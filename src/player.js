@@ -723,23 +723,36 @@ export class Player {
 
             // Check structural / placed blocks
             let block = this.world.getBlock(bx, by, bz);
+            let fromNatureTerrain = false;
 
             // Also check nature terrain surface (returns STONE below surface)
             if (block === BlockType.AIR) {
                 block = this.world.getMaterialAtPosition(pos.x, pos.y, pos.z, targetFluids);
+                if (block !== BlockType.AIR) fromNatureTerrain = true;
             }
 
             if (block === BlockType.AIR) continue;
             const isFluid = (block === BlockType.WATER || block === BlockType.LAVA);
             if (isFluid && !targetFluids) continue;
-            const prev = new THREE.Vector3().copy(this.camera.position).addScaledVector(dir, t - step);
-            const pbx = Math.floor(prev.x);
-            const pby = Math.floor(prev.y);
-            const pbz = Math.floor(prev.z);
+
+            let nx, ny, nz;
+            if (fromNatureTerrain) {
+                // Nature terrain hit — the block is inside smooth terrain,
+                // so force the placement normal to point upward (place on top)
+                nx = 0; ny = 1; nz = 0;
+            } else {
+                const prev = new THREE.Vector3().copy(this.camera.position).addScaledVector(dir, t - step);
+                const pbx = Math.floor(prev.x);
+                const pby = Math.floor(prev.y);
+                const pbz = Math.floor(prev.z);
+                nx = pbx - bx;
+                ny = pby - by;
+                nz = pbz - bz;
+            }
 
             return {
                 x: bx, y: by, z: bz,
-                nx: pbx - bx, ny: pby - by, nz: pbz - bz,
+                nx, ny, nz,
                 block
             };
         }
