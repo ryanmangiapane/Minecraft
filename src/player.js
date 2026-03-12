@@ -1003,7 +1003,12 @@ export class Player {
             return;
         }
 
-        if (this.isCellInsidePlayer(px, py, pz)) return;
+        // When crouching, allow placement at foot level (Minecraft bridging)
+        if (this.isCellInsidePlayer(px, py, pz)) {
+            if (!this._isCrouching) return;
+            const footBlockY = Math.floor(this.position.y - PLAYER_CROUCH_HEIGHT);
+            if (py > footBlockY) return;
+        }
 
         // For nature terrain targets, skip isReplaceableAt (smooth terrain has no real blocks)
         // Just check there's no placed block already at this position
