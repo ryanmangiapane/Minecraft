@@ -648,23 +648,23 @@ class Mob {
 
     isBlockedAhead(world, dx, dz) {
         const dir = new THREE.Vector2(dx, dz).normalize();
-        const checkX = Math.floor(this.position.x + dir.x * 0.6);
-        const checkY = Math.floor(this.position.y);
-        const checkZ = Math.floor(this.position.z + dir.y * 0.6);
-        return isSolid(world.getBlock(checkX, checkY, checkZ));
+        const checkX = this.position.x + dir.x * 0.6;
+        const checkY = this.position.y;
+        const checkZ = this.position.z + dir.y * 0.6;
+        return world.isSolidAtPosition(checkX, checkY, checkZ);
     }
 
     collidesAt(world, x, y, z) {
         const hw = 0.3;
         const height = (this.type === 'pig' || this.type === 'cow') ? 0.9 :
                        (this.type === 'chicken' || this.type === 'spider') ? 0.6 : 1.8;
-        const minX = Math.floor(x - hw), maxX = Math.floor(x + hw);
-        const minY = Math.floor(y), maxY = Math.floor(y + height);
-        const minZ = Math.floor(z - hw), maxZ = Math.floor(z + hw);
-        for (let by = minY; by <= maxY; by++) {
-            for (let bz = minZ; bz <= maxZ; bz++) {
-                for (let bx = minX; bx <= maxX; bx++) {
-                    if (isSolid(world.getBlock(bx, by, bz))) return true;
+        const ySamples = [y + 0.05, y + height * 0.35, y + height * 0.7, y + height - 0.05];
+        const xSamples = [x - hw, x, x + hw];
+        const zSamples = [z - hw, z, z + hw];
+        for (const by of ySamples) {
+            for (const bx of xSamples) {
+                for (const bz of zSamples) {
+                    if (world.isSolidAtPosition(bx, by, bz)) return true;
                 }
             }
         }

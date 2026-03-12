@@ -4,11 +4,14 @@
  */
 import * as THREE from 'three';
 import { SimplexNoise, fbm } from './noise.js';
-import { BlockType, isTransparent } from './blocks.js';
+import { BlockType, isTransparent, isSolid } from './blocks.js';
 import { Chunk, CHUNK_SIZE, CHUNK_HEIGHT } from './chunk.js';
+import { MicroVoxelField, LOOSE_MATERIALS, HARD_MATERIALS, WOOD_MATERIALS, MICRO_UNIT, MICRO_RESOLUTION } from './microvoxel.js';
+import { MicroTerrainSystem } from './microterrain.js';
 
 const RENDER_DISTANCE = 6;
 const SEA_LEVEL = 32;
+const NATIVE_TREE_CELL_SIZE = 4;
 
 export class World {
     constructor(scene, seed = 42) {
@@ -30,6 +33,14 @@ export class World {
         this.generatedVillages = new Set(); // track village centers already spawned villagers
         this.pendingVillagers = []; // positions for main.js to spawn villagers
         this.openDoors = new Set(); // track which doors are open by "x,y,z" key
+        this.removedNativeTrees = new Set();
+        this.treeBoxCache = new Map(); // cache getNativeTreeBoxes results by tree id
+        this.microvoxels = new MicroVoxelField(scene);
+        this.nativeMicroTerrain = true;
+        this.microTerrain = new MicroTerrainSystem(scene, this);
+
+        // Nature renderer reference (set from main.js if active)
+        this.natureRenderer = null;
 
         this.waterFlowTimer = 0;
         this.lavaFlowTimer = 0;
@@ -63,6 +74,70 @@ export class World {
         return chunk.getBlock(lx, wy, lz);
     }
 
+    getMaterialAtPosition(x, y, z, targetFluids = false) {
+        const override = this.microvoxels.getOverrideAtPosition(x, y, z);
+        if (override.hasEntry) return override.material;
+
+        const wx = Math.floor(x);
+        const wy = Math.floor(y);
+        const wz = Math.floor(z);
+        const structural = this.getBlock(wx, wy, wz);
+        if (structural !== BlockType.AIR) {
+            const isFluid = structural === BlockType.WATER || structural === BlockType.LAVA;
+            if (!isFluid || targetFluids) return structural;
+        }
+
+        // Nature terrain: ground below surface, water at sea level
+        if (this.natureRenderer && this.dimension === 'overworld') {
+            const surfaceH = this.natureRenderer.getHeightAt(x, z);
+            if (y < surfaceH) return BlockType.STONE; // generic solid
+            if (y < 38 && surfaceH < 38) {
+                if (targetFluids) return BlockType.WATER;
+                return BlockType.WATER;
+            }
+            return BlockType.AIR;
+        }
+
+        if (this.nativeMicroTerrain && this.dimension === 'overworld') {
+            return this.sampleGeneratedMicroMaterial(x, y, z, targetFluids);
+        }
+
+        return BlockType.AIR;
+    }
+
+    isSolidAtPosition(x, y, z) {
+        // Nature terrain collision: point is solid if below surface or hitting a tree/rock
+        if (this.natureRenderer && this.dimension === 'overworld') {
+            return this.natureRenderer.isSolidAtPosition(x, y, z);
+        }
+        return isSolid(this.getMaterialAtPosition(x, y, z));
+    }
+
+    raycastVoxel(origin, direction, maxDistance, targetFluids = false) {
+        const pos = new THREE.Vector3();
+        const prev = new THREE.Vector3().copy(origin);
+        const step = MICRO_UNIT * 0.5;
+
+        for (let t = 0; t < maxDistance; t += step) {
+            pos.copy(origin).addScaledVector(direction, t);
+            const material = this.getMaterialAtPosition(pos.x, pos.y, pos.z, targetFluids);
+            if (material !== BlockType.AIR) {
+                const structural = this.getBlock(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
+                return {
+                    x: Math.floor(pos.x),
+                    y: Math.floor(pos.y),
+                    z: Math.floor(pos.z),
+                    block: material,
+                    micro: structural === BlockType.AIR,
+                    hitPoint: pos.clone(),
+                    prevPoint: prev.clone(),
+                };
+            }
+            prev.copy(pos);
+        }
+        return null;
+    }
+
     setBlock(wx, wy, wz, type) {
         const cx = Math.floor(wx / CHUNK_SIZE);
         const cz = Math.floor(wz / CHUNK_SIZE);
@@ -75,6 +150,67 @@ export class World {
         if (lx === CHUNK_SIZE - 1) this.markDirty(cx + 1, cz);
         if (lz === 0) this.markDirty(cx, cz - 1);
         if (lz === CHUNK_SIZE - 1) this.markDirty(cx, cz + 1);
+    }
+
+    scoopLooseMaterial(center, radius = 0.45) {
+        const removed = this.microvoxels.carveSphere(this, center, radius, LOOSE_MATERIALS, {
+            hemisphereFloor: center.y - radius * 0.2,
+            jitter: 0.05,
+            baseSampler: (x, y, z) => this.sampleGeneratedMicroMaterial(x, y, z, false),
+        });
+        this.microTerrain.invalidateRegion(center.x, center.z, radius + 1);
+        return removed;
+    }
+
+    fractureHardMaterial(center, radius = 0.4) {
+        const removed = this.microvoxels.carveSphere(this, center, radius, HARD_MATERIALS, {
+            jitter: 0.08,
+            baseSampler: (x, y, z) => this.sampleGeneratedMicroMaterial(x, y, z, false),
+        });
+        this.microTerrain.invalidateRegion(center.x, center.z, radius + 1);
+        return removed;
+    }
+
+    depositLooseMaterial(center, radius, material, cellBudget) {
+        const placed = this.microvoxels.fillSphere(center, radius, material, cellBudget, {
+            hemisphereCeiling: center.y + radius * 0.35,
+        });
+        if (placed > 0) this.microTerrain.invalidateRegion(center.x, center.z, radius + 1);
+        return placed;
+    }
+
+    chopWoodCluster(x, y, z, maxBlocks = 24) {
+        const startType = this.getBlock(x, y, z);
+        if (!WOOD_MATERIALS.has(startType)) return [];
+
+        const removed = [];
+        const queue = [[x, y, z]];
+        const visited = new Set([`${x},${y},${z}`]);
+
+        while (queue.length > 0 && removed.length < maxBlocks) {
+            const [cx, cy, cz] = queue.shift();
+            const type = this.getBlock(cx, cy, cz);
+            if (!WOOD_MATERIALS.has(type)) continue;
+            this.setBlock(cx, cy, cz, BlockType.AIR);
+            removed.push({ x: cx, y: cy, z: cz, type });
+
+            for (let dx = -1; dx <= 1; dx++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    for (let dz = -1; dz <= 1; dz++) {
+                        if (dx === 0 && dy === 0 && dz === 0) continue;
+                        const nx = cx + dx;
+                        const ny = cy + dy;
+                        const nz = cz + dz;
+                        const key = `${nx},${ny},${nz}`;
+                        if (visited.has(key)) continue;
+                        visited.add(key);
+                        if (WOOD_MATERIALS.has(this.getBlock(nx, ny, nz))) queue.push([nx, ny, nz]);
+                    }
+                }
+            }
+        }
+
+        return removed;
     }
 
     toggleDoor(wx, wy, wz) {
@@ -100,6 +236,459 @@ export class World {
     }
 
     /* ---------- Overworld Terrain ---------- */
+
+    quantizeMicro(value) {
+        return Math.round(value / MICRO_UNIT) * MICRO_UNIT;
+    }
+
+    getNativeTreeInCell(cellX, cellZ) {
+        const cellSize = NATIVE_TREE_CELL_SIZE;
+        const centerX = cellX * cellSize + cellSize * 0.5;
+        const centerZ = cellZ * cellSize + cellSize * 0.5;
+        const jitterX = this.treeNoise.noise2D(cellX * 1.31 + 70, cellZ * 1.31 + 70) * 0.9;
+        const jitterZ = this.treeNoise.noise2D(cellX * 1.31 + 170, cellZ * 1.31 + 170) * 0.9;
+        const x = centerX + jitterX;
+        const z = centerZ + jitterZ;
+        const biome = this.getBiome(Math.floor(x), Math.floor(z));
+        if (!['forest', 'plains', 'snowy', 'swamp'].includes(biome)) return null;
+
+        const density = this.treeNoise.noise2D(cellX * 0.53 + 400, cellZ * 0.53 + 400);
+        const threshold = biome === 'forest' ? 0.02 : biome === 'swamp' ? 0.12 : biome === 'snowy' ? 0.28 : 0.72;
+        if (density < threshold) return null;
+
+        const baseY = this.quantizeMicro(this.getMicroSurfaceHeight(x, z));
+        if (baseY <= SEA_LEVEL + 0.4) return null;
+
+        const type = biome === 'snowy'
+            ? 'spruce'
+            : (biome === 'plains' && this.treeNoise.noise2D(cellX * 0.91 + 900, cellZ * 0.91 + 900) > 0.55 ? 'birch' : 'oak');
+        const trunkHeight = this.quantizeMicro(type === 'spruce'
+            ? 2.75 + (this.treeNoise.noise2D(cellX * 0.8 + 30, cellZ * 0.8 + 30) + 1) * 0.7
+            : 2.2 + (this.treeNoise.noise2D(cellX * 0.8 + 130, cellZ * 0.8 + 130) + 1) * 0.55);
+        const id = `${cellX},${cellZ}`;
+        // deterministic random helper seeded from cell position
+        const rng = (offset) => this.treeNoise.noise2D(cellX * 0.73 + offset, cellZ * 0.73 + offset * 0.61 + 333);
+        return { id, x, z, biome, type, baseY, trunkHeight, cellX, cellZ, rng };
+    }
+
+    getNativeTreeBoxes(tree) {
+        // Use cache to avoid regenerating many boxes per collision query
+        if (this.treeBoxCache.has(tree.id)) return this.treeBoxCache.get(tree.id);
+
+        const trunkType = tree.type === 'birch' ? BlockType.BIRCH_WOOD : tree.type === 'spruce' ? BlockType.SPRUCE_WOOD : BlockType.WOOD;
+        const leafType = tree.type === 'birch' ? BlockType.BIRCH_LEAVES : tree.type === 'spruce' ? BlockType.SPRUCE_LEAVES : BlockType.LEAVES;
+        const q = (v) => this.quantizeMicro(v);
+        const rng = tree.rng;
+        const boxes = [];
+
+        if (tree.type === 'spruce') {
+            this._buildSpruceTree(tree, trunkType, leafType, q, rng, boxes);
+        } else if (tree.type === 'birch') {
+            this._buildBirchTree(tree, trunkType, leafType, q, rng, boxes);
+        } else {
+            this._buildOakTree(tree, trunkType, leafType, q, rng, boxes);
+        }
+
+        // Cache and limit cache size
+        if (this.treeBoxCache.size > 200) this.treeBoxCache.clear();
+        this.treeBoxCache.set(tree.id, boxes);
+        return boxes;
+    }
+
+    // ── Helper: place a wood segment along a direction ──────────────────
+    _branchSegment(boxes, type, q, cx, cy, cz, dx, dy, dz, length, thickness) {
+        const MU = MICRO_UNIT;
+        const steps = Math.max(2, Math.round(length / MU));
+        const stepLen = length / steps;
+        let px = cx, py = cy, pz = cz;
+        const hw = thickness * 0.5;
+        // Each step places a small cube; overlap gives a continuous branch
+        for (let i = 0; i < steps; i++) {
+            const bw = q(Math.max(thickness, Math.abs(dx) * stepLen + thickness));
+            const bh = q(Math.max(thickness, Math.abs(dy) * stepLen + thickness));
+            const bd = q(Math.max(thickness, Math.abs(dz) * stepLen + thickness));
+            boxes.push({ type,
+                x: q(px - bw * 0.5), y: q(py - bh * 0.5), z: q(pz - bd * 0.5),
+                w: bw, h: bh, d: bd });
+            px += dx * stepLen;
+            py += dy * stepLen;
+            pz += dz * stepLen;
+        }
+        return { x: px, y: py, z: pz };
+    }
+
+    // ── Helper: add a rounded leaf cluster made of many small boxes ─────
+    _leafCluster(boxes, leafType, q, cx, cy, cz, radius, rng, seed) {
+        const MU = MICRO_UNIT;
+        const r = radius;
+        const r2 = r * r;
+        // Step through the bounding cube; use larger step for perf but still detailed
+        const step = MU * 3;
+        for (let dy = -r; dy <= r; dy += step) {
+            for (let dx = -r; dx <= r; dx += step) {
+                for (let dz = -r; dz <= r; dz += step) {
+                    const dist2 = dx * dx + dy * dy + dz * dz;
+                    // Slight noise to break up the sphere
+                    const noiseVal = rng(seed + dx * 17.3 + dz * 31.7 + dy * 7.1);
+                    const threshold = r2 * (0.7 + noiseVal * 0.35);
+                    if (dist2 > threshold) continue;
+                    boxes.push({
+                        type: leafType,
+                        x: q(cx + dx - step * 0.5),
+                        y: q(cy + dy - step * 0.5),
+                        z: q(cz + dz - step * 0.5),
+                        w: q(step), h: q(step), d: q(step),
+                    });
+                }
+            }
+        }
+    }
+
+    // ── OAK: thick trunk with spreading branches ────────────────────────
+    _buildOakTree(tree, trunkType, leafType, q, rng, boxes) {
+        const MU = MICRO_UNIT;
+        const tx = tree.x, tz = tree.z;
+        const baseY = tree.baseY;
+        const trunkH = tree.trunkHeight;
+
+        // Tapered trunk: wider at base, narrower at top
+        const baseWidth = q(0.3125);   // 5 micro-cells
+        const topWidth  = q(0.1875);   // 3 micro-cells
+        const trunkSteps = Math.round(trunkH / MU);
+        for (let i = 0; i < trunkSteps; i++) {
+            const t = i / trunkSteps;
+            const w = q(baseWidth * (1 - t) + topWidth * t);
+            const hw = w * 0.5;
+            const y = baseY + i * MU;
+            boxes.push({ type: trunkType, x: q(tx - hw), y: q(y), z: q(tz - hw), w: w, h: q(MU), d: w });
+        }
+
+        // Slight trunk lean for natural look
+        const leanX = rng(500) * 0.06;
+        const leanZ = rng(501) * 0.06;
+
+        // Root flare: wider base segments at ground level
+        for (let r = 0; r < 3; r++) {
+            const angle = (r / 3) * Math.PI * 2 + rng(510 + r) * 0.5;
+            const rx = Math.cos(angle) * q(0.12);
+            const rz = Math.sin(angle) * q(0.12);
+            const rw = q(0.125);
+            boxes.push({ type: trunkType, x: q(tx + rx - rw * 0.5), y: baseY, z: q(tz + rz - rw * 0.5),
+                          w: rw, h: q(MU * 3), d: rw });
+        }
+
+        // Branch configuration: 3-5 main branches
+        const numBranches = 3 + Math.round((rng(600) + 1) * 1); // 3-5
+        const trunkTop = baseY + trunkH;
+
+        for (let b = 0; b < numBranches; b++) {
+            const branchSeed = 700 + b * 100;
+            // Branches emerge from upper 40-80% of trunk
+            const attachT = 0.4 + (rng(branchSeed) + 1) * 0.2;
+            const attachY = baseY + trunkH * attachT;
+            const attachX = tx + leanX * attachT;
+            const attachZ = tz + leanZ * attachT;
+
+            // Direction: spread outward and upward
+            const angle = (b / numBranches) * Math.PI * 2 + rng(branchSeed + 1) * 0.6;
+            const spreadAngle = 0.35 + rng(branchSeed + 2) * 0.15; // angle from vertical
+            const dx = Math.cos(angle) * Math.sin(spreadAngle);
+            const dy = Math.cos(spreadAngle);
+            const dz = Math.sin(angle) * Math.sin(spreadAngle);
+
+            // Branch length varies
+            const branchLen = q(0.6 + (rng(branchSeed + 3) + 1) * 0.4);
+            const branchThick = q(0.125);
+
+            const tip = this._branchSegment(boxes, trunkType, q,
+                attachX, attachY, attachZ, dx, dy, dz, branchLen, branchThick);
+
+            // Sub-branch from midpoint
+            const subLen = q(0.3 + (rng(branchSeed + 10) + 1) * 0.2);
+            const subAngle = angle + (rng(branchSeed + 11) > 0 ? 0.8 : -0.8);
+            const subDx = Math.cos(subAngle) * 0.6;
+            const subDy = 0.5;
+            const subDz = Math.sin(subAngle) * 0.6;
+            const norm = Math.sqrt(subDx * subDx + subDy * subDy + subDz * subDz);
+            const midX = attachX + dx * branchLen * 0.5;
+            const midY = attachY + dy * branchLen * 0.5;
+            const midZ = attachZ + dz * branchLen * 0.5;
+            const subTip = this._branchSegment(boxes, trunkType, q,
+                midX, midY, midZ,
+                subDx / norm, subDy / norm, subDz / norm,
+                subLen, q(MU));
+
+            // Leaf clusters at branch tip
+            const leafRadius = q(0.5 + (rng(branchSeed + 5) + 1) * 0.18);
+            this._leafCluster(boxes, leafType, q, tip.x, tip.y + leafRadius * 0.3, tip.z,
+                              leafRadius, rng, branchSeed + 20);
+
+            // Leaf cluster at sub-branch tip
+            const subLeafR = q(0.32 + (rng(branchSeed + 15) + 1) * 0.12);
+            this._leafCluster(boxes, leafType, q, subTip.x, subTip.y + subLeafR * 0.3, subTip.z,
+                              subLeafR, rng, branchSeed + 30);
+        }
+
+        // Crown cluster at the very top of the trunk
+        const crownRadius = q(0.55 + (rng(650) + 1) * 0.15);
+        this._leafCluster(boxes, leafType, q,
+            tx + leanX, trunkTop + crownRadius * 0.2, tz + leanZ,
+            crownRadius, rng, 660);
+
+        return boxes;
+    }
+
+    // ── BIRCH: slender trunk, upward branches, smaller clusters ─────────
+    _buildBirchTree(tree, trunkType, leafType, q, rng, boxes) {
+        const MU = MICRO_UNIT;
+        const tx = tree.x, tz = tree.z;
+        const baseY = tree.baseY;
+        const trunkH = tree.trunkHeight;
+
+        // Slender straight trunk
+        const trunkW = q(0.1875);  // 3 micro-cells
+        const trunkSteps = Math.round(trunkH / MU);
+        for (let i = 0; i < trunkSteps; i++) {
+            const y = baseY + i * MU;
+            const hw = trunkW * 0.5;
+            boxes.push({ type: trunkType, x: q(tx - hw), y: q(y), z: q(tz - hw), w: trunkW, h: q(MU), d: trunkW });
+        }
+
+        // Birch bark marks (thin extra segments on trunk for visual texture)
+        for (let m = 0; m < 4; m++) {
+            const markY = baseY + trunkH * (0.15 + m * 0.2) + rng(1300 + m) * trunkH * 0.05;
+            const markAngle = rng(1310 + m) * Math.PI;
+            const markOff = trunkW * 0.5;
+            boxes.push({ type: trunkType,
+                x: q(tx + Math.cos(markAngle) * markOff - MU * 0.5),
+                y: q(markY),
+                z: q(tz + Math.sin(markAngle) * markOff - MU * 0.5),
+                w: q(MU), h: q(MU * 2), d: q(MU) });
+        }
+
+        const trunkTop = baseY + trunkH;
+
+        // 4-6 upward-reaching branches
+        const numBranches = 4 + Math.round((rng(800) + 1) * 1);
+        for (let b = 0; b < numBranches; b++) {
+            const bSeed = 900 + b * 80;
+            const attachT = 0.5 + (rng(bSeed) + 1) * 0.2;
+            const attachY = baseY + trunkH * attachT;
+
+            const angle = (b / numBranches) * Math.PI * 2 + rng(bSeed + 1) * 0.4;
+            // Birch branches go more upward
+            const spread = 0.2 + rng(bSeed + 2) * 0.1;
+            const dx = Math.cos(angle) * Math.sin(spread);
+            const dy = Math.cos(spread);
+            const dz = Math.sin(angle) * Math.sin(spread);
+
+            const branchLen = q(0.4 + (rng(bSeed + 3) + 1) * 0.25);
+            const tip = this._branchSegment(boxes, trunkType, q,
+                tx, attachY, tz, dx, dy, dz, branchLen, q(MU));
+
+            // Smaller leaf clusters
+            const leafR = q(0.35 + (rng(bSeed + 5) + 1) * 0.1);
+            this._leafCluster(boxes, leafType, q, tip.x, tip.y + leafR * 0.2, tip.z,
+                              leafR, rng, bSeed + 20);
+        }
+
+        // Top crown, narrower and taller
+        const crR = q(0.4 + (rng(850) + 1) * 0.1);
+        this._leafCluster(boxes, leafType, q, tx, trunkTop + crR * 0.15, tz,
+                          crR, rng, 860);
+        // Small spire on top
+        this._leafCluster(boxes, leafType, q, tx, trunkTop + crR * 0.6, tz,
+                          q(crR * 0.6), rng, 870);
+
+        return boxes;
+    }
+
+    // ── SPRUCE: conical with whorled branches ───────────────────────────
+    _buildSpruceTree(tree, trunkType, leafType, q, rng, boxes) {
+        const MU = MICRO_UNIT;
+        const tx = tree.x, tz = tree.z;
+        const baseY = tree.baseY;
+        const trunkH = tree.trunkHeight;
+
+        // Straight trunk
+        const trunkW = q(0.25);
+        const trunkSteps = Math.round(trunkH / MU);
+        for (let i = 0; i < trunkSteps; i++) {
+            const y = baseY + i * MU;
+            const hw = trunkW * 0.5;
+            boxes.push({ type: trunkType, x: q(tx - hw), y: q(y), z: q(tz - hw), w: trunkW, h: q(MU), d: trunkW });
+        }
+
+        const trunkTop = baseY + trunkH;
+
+        // Whorled branches: tiers of 3-4 branches every ~0.5 blocks up the trunk
+        const tierSpacing = q(0.4375); // 7 micro-cells
+        const firstTier = baseY + trunkH * 0.2;
+        const numTiers = Math.round((trunkH * 0.85) / (tierSpacing || MU));
+
+        for (let tier = 0; tier < numTiers; tier++) {
+            const tierY = firstTier + tier * tierSpacing;
+            if (tierY >= trunkTop - MU * 2) break;
+
+            // How far up the tree (0=bottom, 1=top) — affects branch length & leaf radius
+            const tFrac = (tierY - baseY) / trunkH;
+            const tierBranches = 3 + (tier % 2); // alternate 3 and 4
+            const rotOffset = rng(1100 + tier * 10) * Math.PI * 0.5;
+
+            for (let b = 0; b < tierBranches; b++) {
+                const bSeed = 1200 + tier * 50 + b * 13;
+                const angle = rotOffset + (b / tierBranches) * Math.PI * 2;
+
+                // Branches angle slightly downward, shorter near top
+                const spread = 1.1 + rng(bSeed + 1) * 0.15; // past horizontal
+                const dx = Math.cos(angle) * Math.sin(spread);
+                const dy = Math.cos(spread);
+                const dz = Math.sin(angle) * Math.sin(spread);
+
+                // Branch length decreases toward top → conical shape
+                const maxLen = (1 - tFrac) * 0.9 + 0.15;
+                const branchLen = q(maxLen * (0.8 + rng(bSeed + 3) * 0.2));
+                const tip = this._branchSegment(boxes, trunkType, q,
+                    tx, tierY, tz, dx, dy, dz, branchLen, q(MU));
+
+                // Needle clusters along the branch
+                const clusterR = q(0.2 + (1 - tFrac) * 0.18 + rng(bSeed + 5) * 0.05);
+                this._leafCluster(boxes, leafType, q, tip.x, tip.y + clusterR * 0.15, tip.z,
+                                  clusterR, rng, bSeed + 20);
+
+                // Mid-branch cluster for density
+                if (branchLen > 0.3) {
+                    const midX = tx + dx * branchLen * 0.5;
+                    const midY = tierY + dy * branchLen * 0.5;
+                    const midZ = tz + dz * branchLen * 0.5;
+                    const midR = q(clusterR * 0.7);
+                    this._leafCluster(boxes, leafType, q, midX, midY + midR * 0.1, midZ,
+                                      midR, rng, bSeed + 30);
+                }
+            }
+        }
+
+        // Pointed spire at top
+        this._leafCluster(boxes, leafType, q, tx, trunkTop, tz,
+                          q(0.25), rng, 1400);
+        this._leafCluster(boxes, leafType, q, tx, trunkTop + q(0.2), tz,
+                          q(0.15), rng, 1410);
+
+        return boxes;
+    }
+
+    getNativeTreesForChunk(cx, cz, padding = 2) {
+        const chunkMinX = cx * CHUNK_SIZE - padding;
+        const chunkMaxX = (cx + 1) * CHUNK_SIZE + padding;
+        const chunkMinZ = cz * CHUNK_SIZE - padding;
+        const chunkMaxZ = (cz + 1) * CHUNK_SIZE + padding;
+        const minCellX = Math.floor(chunkMinX / NATIVE_TREE_CELL_SIZE);
+        const maxCellX = Math.floor(chunkMaxX / NATIVE_TREE_CELL_SIZE);
+        const minCellZ = Math.floor(chunkMinZ / NATIVE_TREE_CELL_SIZE);
+        const maxCellZ = Math.floor(chunkMaxZ / NATIVE_TREE_CELL_SIZE);
+        const trees = [];
+
+        for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ++) {
+            for (let cellX = minCellX; cellX <= maxCellX; cellX++) {
+                const tree = this.getNativeTreeInCell(cellX, cellZ);
+                if (!tree || this.removedNativeTrees.has(tree.id)) continue;
+                trees.push(tree);
+            }
+        }
+
+        return trees;
+    }
+
+    getNativeTreeAtPoint(x, y, z) {
+        const searchR = 3; // branches can extend further than old box trees
+        const minCellX = Math.floor((x - searchR) / NATIVE_TREE_CELL_SIZE);
+        const maxCellX = Math.floor((x + searchR) / NATIVE_TREE_CELL_SIZE);
+        const minCellZ = Math.floor((z - searchR) / NATIVE_TREE_CELL_SIZE);
+        const maxCellZ = Math.floor((z + searchR) / NATIVE_TREE_CELL_SIZE);
+
+        for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ++) {
+            for (let cellX = minCellX; cellX <= maxCellX; cellX++) {
+                const tree = this.getNativeTreeInCell(cellX, cellZ);
+                if (!tree || this.removedNativeTrees.has(tree.id)) continue;
+
+                // Quick bounding-volume reject before iterating all boxes
+                const dx = x - tree.x, dz = z - tree.z;
+                if (dx * dx + dz * dz > 4) continue;                // > 2 blocks away horizontally
+                if (y < tree.baseY - 0.1 || y > tree.baseY + tree.trunkHeight + 2) continue; // outside height range
+
+                const boxes = this.getNativeTreeBoxes(tree);
+                for (const box of boxes) {
+                    if (x >= box.x && x <= box.x + box.w &&
+                        y >= box.y && y <= box.y + box.h &&
+                        z >= box.z && z <= box.z + box.d) {
+                        return tree;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    fellNativeTreeAt(x, y, z) {
+        const tree = this.getNativeTreeAtPoint(x, y, z);
+        if (!tree) return null;
+        this.removedNativeTrees.add(tree.id);
+        this.treeBoxCache.delete(tree.id);
+        this.microTerrain.invalidateRegion(tree.x, tree.z, 3);
+        return tree;
+    }
+
+    getMicroSurfaceHeight(wx, wz) {
+        const biome = this.getBiome(Math.floor(wx), Math.floor(wz));
+        const baseHeight = this.getHeight(Math.floor(wx), Math.floor(wz));
+        const fine = this.detailNoise.noise2D(wx * 0.18, wz * 0.18) * 0.18;
+        const ripple = this.terrainNoise.noise2D(wx * 0.08 + 400, wz * 0.08 + 400) * 0.1;
+        let surface = baseHeight + fine + ripple;
+        if (biome === 'plains') surface += this.detailNoise.noise2D(wx * 0.35 + 50, wz * 0.35 + 50) * 0.03;
+        if (biome === 'rocky') surface += Math.max(0, this.terrainNoise.noise2D(wx * 0.11 + 900, wz * 0.11 + 900)) * 0.45;
+        return Math.max(1, surface);
+    }
+
+    sampleGeneratedMicroMaterial(x, y, z, targetFluids = false) {
+        if (this.dimension !== 'overworld') return BlockType.AIR;
+        if (y < 1) return BlockType.BEDROCK;
+
+        const biome = this.getBiome(Math.floor(x), Math.floor(z));
+        // Quantize surface to MICRO_UNIT cell boundaries, matching the renderer
+        // so collision and visual terrain agree exactly.
+        const rawSurface = this.getMicroSurfaceHeight(x, z);
+        const surface = (Math.floor(rawSurface * MICRO_RESOLUTION) + 1) / MICRO_RESOLUTION;
+
+        // Caves in the micro terrain are still procedural, but softer than the coarse system.
+        if (y < surface - 1.6) {
+            const cave = this.caveNoise.noise3D(x * 0.11, y * 0.11, z * 0.11);
+            if (cave > 0.58) return BlockType.AIR;
+        }
+
+        if (y > surface) {
+            const tree = this.getNativeTreeAtPoint(x, y, z);
+            if (tree) {
+                const boxes = this.getNativeTreeBoxes(tree);
+                for (const box of boxes) {
+                    if (x >= box.x && x <= box.x + box.w &&
+                        y >= box.y && y <= box.y + box.h &&
+                        z >= box.z && z <= box.z + box.d) {
+                        return box.type;
+                    }
+                }
+            }
+            if (y <= SEA_LEVEL) return targetFluids ? BlockType.WATER : BlockType.AIR;
+            return BlockType.AIR;
+        }
+
+        const depth = surface - y;
+        if (biome === 'desert') return depth < 1.6 ? BlockType.SAND : (depth < 3.5 ? BlockType.SANDSTONE : BlockType.STONE);
+        if (biome === 'snowy') return depth < 0.5 ? BlockType.SNOW : (depth < 2.2 ? BlockType.DIRT : BlockType.STONE);
+        if (biome === 'rocky') return depth < 1.4 ? BlockType.GRAVEL : BlockType.STONE;
+        if (biome === 'swamp') return depth < 1.3 ? BlockType.GRASS : (depth < 3 ? BlockType.DIRT : BlockType.STONE);
+        return depth < 0.9 ? BlockType.GRASS : (depth < 3.0 ? BlockType.DIRT : BlockType.STONE);
+    }
 
     getHeight(wx, wz) {
         const biome = this.getBiome(wx, wz);
@@ -145,6 +734,15 @@ export class World {
         if (this.dimension === 'nether') return this.generateNetherChunk(cx, cz);
 
         const chunk = new Chunk(cx, cz);
+        if (this.nativeMicroTerrain) {
+            // In native micro terrain mode, coarse chunks only hold explicit block placements
+            // such as doors, beds, and future structures. Terrain is rendered and queried from
+            // the micro terrain system instead of filling meter-scale cubes.
+            chunk.dirty = false;
+            chunks.set(key, chunk);
+            return chunk;
+        }
+
         const worldX = cx * CHUNK_SIZE;
         const worldZ = cz * CHUNK_SIZE;
 
@@ -794,6 +1392,8 @@ export class World {
             if (chunk.mesh) chunk.mesh.visible = false;
         }
         this.dimension = newDim;
+        this.microTerrain.group.visible = this.dimension === 'overworld';
+        this.microvoxels.group.visible = true;
         // Show/generate new dimension chunks
         for (const chunk of this.getActiveChunks().values()) {
             if (chunk.mesh) chunk.mesh.visible = true;
@@ -826,27 +1426,40 @@ export class World {
             this.generateChunk(needed[i][0], needed[i][1]);
         }
 
+        if (this.nativeMicroTerrain && this.dimension === 'overworld') {
+            // Skip old micro-terrain rendering when nature renderer is active
+            if (!this.natureRenderer) {
+                this.microTerrain.update(playerX, playerZ);
+            }
+        }
+
         // Rebuild dirty meshes
         let rebuilt = 0;
         const MAX_REBUILD = 3;
+        const hideOldMeshes = !!this.natureRenderer && this.dimension === 'overworld';
         for (const chunk of chunks.values()) {
             if (chunk.dirty && rebuilt < MAX_REBUILD) {
                 const mesh = chunk.buildMesh((wx, wy, wz) => this.getBlock(wx, wy, wz), this.openDoors);
+                if (hideOldMeshes) mesh.visible = false;
                 this.scene.add(mesh);
                 rebuilt++;
             }
         }
 
+        this.microvoxels.update();
+
         // Fluid simulation
         this.waterFlowTimer += dt;
         this.lavaFlowTimer += dt;
-        if (this.waterFlowTimer >= 0.2) {
-            this.waterFlowTimer = 0;
-            this.simulateFluidAround(playerX, playerZ, BlockType.WATER, 24, 14, 90, 4);
-        }
-        if (this.lavaFlowTimer >= 0.6) {
-            this.lavaFlowTimer = 0;
-            this.simulateFluidAround(playerX, playerZ, BlockType.LAVA, 18, 10, 45, 4);
+        if (!(this.nativeMicroTerrain && this.dimension === 'overworld')) {
+            if (this.waterFlowTimer >= 0.2) {
+                this.waterFlowTimer = 0;
+                this.simulateFluidAround(playerX, playerZ, BlockType.WATER, 24, 14, 90, 4);
+            }
+            if (this.lavaFlowTimer >= 0.6) {
+                this.lavaFlowTimer = 0;
+                this.simulateFluidAround(playerX, playerZ, BlockType.LAVA, 18, 10, 45, 4);
+            }
         }
 
         // Unload far chunks
@@ -1026,6 +1639,11 @@ export class World {
     }
 
     getSpawnHeight(wx, wz) {
+        // Nature terrain takes priority in overworld
+        if (this.natureRenderer && this.dimension === 'overworld') {
+            return this.natureRenderer.getSpawnHeight(wx, wz);
+        }
+
         const sampleX = Math.floor(wx);
         const sampleZ = Math.floor(wz);
         const cx = Math.floor(sampleX / CHUNK_SIZE);
@@ -1044,6 +1662,11 @@ export class World {
                 }
             }
             return 42;
+        }
+
+        if (this.nativeMicroTerrain) {
+            const surface = this.getMicroSurfaceHeight(sampleX + 0.5, sampleZ + 0.5);
+            return Math.floor(surface) + 3;
         }
 
         const estimated = Math.min(CHUNK_HEIGHT - 3, Math.max(2, this.getHeight(sampleX, sampleZ) + 16));

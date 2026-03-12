@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { BlockType, BlockData, BlockDrops, ItemType, isSolid, isPlaceable, isFood, isArmor, FoodData, getMineTime, ToolData, canGetDrop } from './blocks.js';
 import { CHUNK_HEIGHT } from './chunk.js';
+import { MICRO_UNIT } from './microvoxel.js';
 
 const GRAVITY = 28;
 const JUMP_VELOCITY = 9;
@@ -35,6 +36,14 @@ const HEALTH_REGEN_INTERVAL = 2.0; // seconds between regen ticks when hunger >=
 const STARVATION_INTERVAL = 3.0;   // seconds between starvation damage ticks
 const FALL_DAMAGE_THRESHOLD = 3.5; // blocks fallen before taking damage
 const FALL_DAMAGE_MULTIPLIER = 1;  // damage per block past threshold (half-hearts)
+const TOOL_ACTION_INTERVAL = 0.16;
+const SHOVEL_BRUSH_RADIUS = 0.38;
+const PICKAXE_FRACTURE_RADIUS = 0.34;
+const SHOVEL_DUMP_RADIUS = 0.28;
+const STEP_HEIGHT = 1.05;
+const MAX_ADAPTIVE_STEP_HEIGHT = 1.12;
+const GROUND_SNAP_DISTANCE = 0.18;
+const SUPPORT_PROBE_EPSILON = MICRO_UNIT * 0.2;
 
 export class Player {
     constructor(camera, world, inventory) {
@@ -108,10 +117,17 @@ export class Player {
         this.onBurnChange = null;
         this.onPortalTravel = null;
         this.onOpenEnchantingTable = null;
+        this.onBlockPlace = null;   // (x, y, z, blockType) - block placed by player
+        this.onBlockRemove = null;  // (x, y, z) - block removed by player
 
         // Hotbar wheel smoothing
         this.hotbarScrollAccumulator = 0;
         this.hotbarLastScrollAt = 0;
+
+        // Volumetric terrain interaction state
+        this.toolActionTimer = 0;
+        this.looseMaterialPouch = new Map();
+        this.microDropRemainders = new Map();
 
         this.setupControls();
         this.setupHighlight();
@@ -352,9 +368,123 @@ export class Player {
         this.mineBreakOverlay.visible = false;
     }
 
+    getActiveToolKind() {
+        const held = this.inventory.getHeldItem();
+        return held ? ToolData[held.id]?.type || null : null;
+    }
+
+    storeLooseMaterial(type, cellCount) {
+        if (!cellCount) return;
+        this.looseMaterialPouch.set(type, (this.looseMaterialPouch.get(type) || 0) + cellCount);
+    }
+
+    getLooseMaterialSelection() {
+        let bestType = null;
+        let bestCount = 0;
+        for (const [type, count] of this.looseMaterialPouch) {
+            if (count > bestCount) {
+                bestType = type;
+                bestCount = count;
+            }
+        }
+        return bestType ? { type: bestType, count: bestCount } : null;
+    }
+
+    addMicroDrops(removedByType, dropDivisor = 4096) {
+        for (const [type, cells] of removedByType.entries()) {
+            const next = (this.microDropRemainders.get(type) || 0) + cells;
+            const wholeDrops = Math.floor(next / dropDivisor);
+            this.microDropRemainders.set(type, next % dropDivisor);
+            if (!wholeDrops) continue;
+
+            const drops = BlockDrops[type];
+            if (!drops) continue;
+            for (const drop of drops) {
+                const count = drop.count * wholeDrops;
+                if (this.onBlockBreak) {
+                    this.onBlockBreak(drop.type, count, this.position.x, this.position.y, this.position.z);
+                } else {
+                    this.inventory.addItem(drop.type, count);
+                }
+            }
+        }
+    }
+
+    updateToolAction(dt) {
+        this.toolActionTimer = Math.max(0, this.toolActionTimer - dt);
+        const target = this.getTargetVoxel();
+        const held = this.inventory.getHeldItem();
+        const tool = held ? ToolData[held.id] : null;
+        if (!target || !tool) {
+            this.mineBreakOverlay.visible = false;
+            return;
+        }
+
+        const radius = tool.type === 'shovel' ? SHOVEL_BRUSH_RADIUS : PICKAXE_FRACTURE_RADIUS;
+        this.mineBreakOverlay.position.copy(target.hitPoint);
+        this.mineBreakOverlay.scale.set(radius * 2, radius * 2, radius * 2);
+        this.mineBreakOverlay.visible = true;
+        this.mineBreakOverlay.material.opacity = 0.2;
+
+        if (this.toolActionTimer > 0) return;
+
+        if (tool.type === 'shovel') {
+            const removed = this.world.scoopLooseMaterial(target.hitPoint, SHOVEL_BRUSH_RADIUS + tool.tier * 0.02);
+            let changed = false;
+            for (const [type, cells] of removed.entries()) {
+                this.storeLooseMaterial(type, cells);
+                changed = true;
+            }
+            if (changed) this.toolActionTimer = TOOL_ACTION_INTERVAL;
+            return;
+        }
+
+        if (tool.type === 'pickaxe') {
+            const removed = this.world.fractureHardMaterial(target.hitPoint, PICKAXE_FRACTURE_RADIUS + tool.tier * 0.025);
+            if (removed.size > 0) {
+                this.addMicroDrops(removed, 3072);
+                this.toolActionTimer = TOOL_ACTION_INTERVAL + 0.04;
+            }
+            return;
+        }
+
+        if (tool.type === 'axe' && target.block !== BlockType.AIR) {
+            if (target.micro) {
+                const tree = this.world.fellNativeTreeAt(target.hitPoint.x, target.hitPoint.y, target.hitPoint.z);
+                if (tree) {
+                    const trunkType = tree.type === 'birch' ? BlockType.BIRCH_WOOD : tree.type === 'spruce' ? BlockType.SPRUCE_WOOD : BlockType.WOOD;
+                    const logDrops = Math.max(3, Math.round(tree.trunkHeight));
+                    if (this.onBlockBreak) this.onBlockBreak(trunkType, logDrops, tree.x, tree.baseY + 1, tree.z);
+                    else this.inventory.addItem(trunkType, logDrops);
+                    this.toolActionTimer = TOOL_ACTION_INTERVAL + 0.08;
+                    return;
+                }
+            }
+
+            const removed = this.world.chopWoodCluster(target.x, target.y, target.z, 28);
+            if (removed.length > 0) {
+                for (const part of removed) {
+                    const drops = BlockDrops[part.type];
+                    if (!drops) continue;
+                    for (const drop of drops) {
+                        if (this.onBlockBreak) this.onBlockBreak(drop.type, drop.count, part.x + 0.5, part.y + 0.5, part.z + 0.5);
+                        else this.inventory.addItem(drop.type, drop.count);
+                    }
+                }
+                this.toolActionTimer = TOOL_ACTION_INTERVAL + 0.08;
+            }
+        }
+    }
+
     updateMining(dt) {
         if (!this.mining || this.dead || this.inventoryOpen) {
             if (this.mineBreakOverlay.visible) this.mineBreakOverlay.visible = false;
+            return;
+        }
+
+        const activeToolKind = this.getActiveToolKind();
+        if (activeToolKind === 'shovel' || activeToolKind === 'pickaxe' || activeToolKind === 'axe') {
+            this.updateToolAction(dt);
             return;
         }
 
@@ -384,6 +514,7 @@ export class Player {
         this.mineProgress += dt;
 
         // Show break overlay
+        this.mineBreakOverlay.scale.set(1, 1, 1);
         this.mineBreakOverlay.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
         this.mineBreakOverlay.visible = true;
         this.mineBreakOverlay.material.opacity = Math.min(0.6, (this.mineProgress / this.mineTime) * 0.6);
@@ -425,8 +556,10 @@ export class Player {
         }
 
         this.world.setBlock(target.x, target.y, target.z, BlockType.AIR);
+        if (this.onBlockRemove) this.onBlockRemove(target.x, target.y, target.z);
         if (pairedBed) {
             this.world.setBlock(pairedBed.x, pairedBed.y, pairedBed.z, BlockType.AIR);
+            if (this.onBlockRemove) this.onBlockRemove(pairedBed.x, pairedBed.y, pairedBed.z);
         }
 
         // Reset for continuous mining
@@ -447,7 +580,10 @@ export class Player {
 
     isReplaceableAt(x, y, z) {
         const block = this.world.getBlock(x, y, z);
-        return block === BlockType.AIR || block === BlockType.WATER || block === BlockType.LAVA;
+        const material = this.world.getMaterialAtPosition(x + 0.5, y + 0.5, z + 0.5, true);
+        const structuralReplaceable = block === BlockType.AIR || block === BlockType.WATER || block === BlockType.LAVA;
+        const materialReplaceable = material === BlockType.AIR || material === BlockType.WATER || material === BlockType.LAVA;
+        return structuralReplaceable && materialReplaceable;
     }
 
     isCellInsidePlayer(x, y, z) {
@@ -456,6 +592,107 @@ export class Player {
         return x >= Math.floor(playerMin.x) && x <= Math.floor(playerMax.x) &&
             y >= Math.floor(playerMin.y) && y <= Math.floor(playerMax.y) &&
             z >= Math.floor(playerMin.z) && z <= Math.floor(playerMax.z);
+    }
+
+    getTallestSupportUnder(x, z, footY, maxStepUp = STEP_HEIGHT, maxDrop = GROUND_SNAP_DISTANCE + MICRO_UNIT, minSupportSamples = 2) {
+        const probeRadius = PLAYER_WIDTH * 0.84;
+        const samples = [];
+        const gridSteps = [-1, -0.5, 0, 0.5, 1];
+        for (const gx of gridSteps) {
+            for (const gz of gridSteps) {
+                samples.push([x + gx * probeRadius, z + gz * probeRadius]);
+            }
+        }
+
+        const startBoundary = Math.ceil((footY + maxStepUp) / MICRO_UNIT) * MICRO_UNIT;
+        const endBoundary = Math.floor((footY - maxDrop) / MICRO_UNIT) * MICRO_UNIT;
+        let bestBoundary = null;
+        let bestCount = 0;
+
+        for (let boundary = startBoundary; boundary >= endBoundary; boundary -= MICRO_UNIT) {
+            let supportCount = 0;
+            for (const [sx, sz] of samples) {
+                const belowSolid = this.world.isSolidAtPosition(sx, boundary - SUPPORT_PROBE_EPSILON, sz);
+                if (!belowSolid) continue;
+
+                const aboveSolid = this.world.isSolidAtPosition(sx, boundary + SUPPORT_PROBE_EPSILON, sz);
+                if (aboveSolid) continue;
+
+                supportCount++;
+            }
+
+            if (supportCount >= minSupportSamples) return boundary;
+            if (supportCount > bestCount) {
+                bestCount = supportCount;
+                bestBoundary = boundary;
+            }
+        }
+
+        return bestCount > 0 ? bestBoundary : null;
+    }
+
+    collidesForStep(x, y, z) {
+        const hw = PLAYER_WIDTH - MICRO_UNIT * 0.5;
+        const ySamples = [y - PLAYER_HEIGHT * 0.45, y - 0.2, y + 0.1];
+        const xSamples = [x - hw, x, x + hw];
+        const zSamples = [z - hw, z, z + hw];
+
+        for (const sy of ySamples) {
+            for (const sx of xSamples) {
+                for (const sz of zSamples) {
+                    if (this.world.isSolidAtPosition(sx, sy, sz)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    getAdaptiveStepHeight(horizontalSpeed) {
+        let stepHeight = STEP_HEIGHT;
+        if (horizontalSpeed > MOVE_SPEED * 0.75) stepHeight += MICRO_UNIT * 2;
+        if (horizontalSpeed > MOVE_SPEED * 1.05) stepHeight += MICRO_UNIT * 2;
+        if (this.keys.sprint) stepHeight += MICRO_UNIT * 2;
+        return Math.min(MAX_ADAPTIVE_STEP_HEIGHT, stepHeight);
+    }
+
+    tryStepMove(nextX, nextZ, maxStepHeight = STEP_HEIGHT) {
+        if (this.inWater) return false;
+
+        const currentFootY = this.position.y - PLAYER_HEIGHT;
+        const currentSupport = this.getTallestSupportUnder(this.position.x, this.position.z, currentFootY, 0, GROUND_SNAP_DISTANCE + MICRO_UNIT, 2);
+        const nearGround = currentSupport !== null && currentFootY - currentSupport <= GROUND_SNAP_DISTANCE + MICRO_UNIT;
+        if (!this.onGround && !nearGround) return false;
+
+        const footY = currentFootY;
+        const raisedY = this.position.y + maxStepHeight;
+
+        // First verify there is enough headroom to lift the body.
+        if (this.collidesForStep(this.position.x, raisedY, this.position.z)) return false;
+
+        // Then verify the player can move forward while lifted.
+        if (this.collidesForStep(nextX, raisedY, nextZ)) return false;
+
+        // After moving forward at the raised height, settle onto the highest support underfoot.
+        const raisedFootY = raisedY - PLAYER_HEIGHT;
+        const supportY = this.getTallestSupportUnder(
+            nextX,
+            nextZ,
+            raisedFootY,
+            0,
+            maxStepHeight + GROUND_SNAP_DISTANCE + MICRO_UNIT,
+            3,
+        );
+        if (supportY === null) return false;
+
+        const stepUp = supportY - footY;
+        if (stepUp < -SUPPORT_PROBE_EPSILON || stepUp > maxStepHeight + SUPPORT_PROBE_EPSILON) return false;
+
+        this.position.y = supportY + PLAYER_HEIGHT;
+        this.position.x = nextX;
+        this.position.z = nextZ;
+        this.onGround = true;
+        this.velocity.y = 0;
+        return true;
     }
 
     // ——— Block Interaction ———
@@ -493,6 +730,37 @@ export class Player {
         return null;
     }
 
+    getTargetVoxel(targetFluids = false) {
+        const dir = new THREE.Vector3();
+        this.camera.getWorldDirection(dir);
+        return this.world.raycastVoxel(this.camera.position, dir, REACH_DISTANCE, targetFluids);
+    }
+
+    getPlacementTarget(targetFluids = false) {
+        const coarse = this.getTargetBlock(targetFluids);
+        if (coarse) return coarse;
+
+        const voxel = this.getTargetVoxel(targetFluids);
+        if (!voxel) return null;
+
+        const delta = voxel.prevPoint.clone().sub(voxel.hitPoint);
+        let nx = 0, ny = 0, nz = 0;
+        const ax = Math.abs(delta.x);
+        const ay = Math.abs(delta.y);
+        const az = Math.abs(delta.z);
+        if (ax >= ay && ax >= az) nx = Math.sign(delta.x) || 1;
+        else if (ay >= ax && ay >= az) ny = Math.sign(delta.y) || 1;
+        else nz = Math.sign(delta.z) || 1;
+
+        return {
+            x: Math.floor(voxel.hitPoint.x),
+            y: Math.floor(voxel.hitPoint.y),
+            z: Math.floor(voxel.hitPoint.z),
+            nx, ny, nz,
+            block: voxel.block,
+        };
+    }
+
     breakBlock() {
         // Legacy — now handled by updateMining()
     }
@@ -500,6 +768,23 @@ export class Player {
     /** Right-click: interact with block (crafting table), eat food, or place block */
     interactBlock() {
         const target = this.getTargetBlock();
+        const voxelTarget = this.getTargetVoxel();
+        const held = this.inventory.getHeldItem();
+
+        if (held && ToolData[held.id]?.type === 'shovel') {
+            const stored = this.getLooseMaterialSelection();
+            if (stored) {
+                const placePoint = voxelTarget
+                    ? voxelTarget.prevPoint.clone()
+                    : this.camera.position.clone().add(this.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(1.5));
+                const placed = this.world.depositLooseMaterial(placePoint, SHOVEL_DUMP_RADIUS, stored.type, Math.min(stored.count, 768));
+                if (placed > 0) {
+                    this.looseMaterialPouch.set(stored.type, stored.count - placed);
+                    if (this.looseMaterialPouch.get(stored.type) <= 0) this.looseMaterialPouch.delete(stored.type);
+                    return;
+                }
+            }
+        }
 
         // If looking at a crafting table, open 3x3 crafting UI
         if (target && target.block === BlockType.CRAFTING_TABLE) {
@@ -539,9 +824,6 @@ export class Player {
             return;
         }
 
-        // Try eating food first if holding food
-        const held = this.inventory.getHeldItem();
-
         // Flint and steel - place fire or light nether portal
         if (held && held.id === ItemType.FLINT_AND_STEEL) {
             if (!target) return;
@@ -568,7 +850,7 @@ export class Player {
         }
 
         if (held && held.id === ItemType.BUCKET) {
-            const fluidTarget = this.getTargetBlock(true);
+            const fluidTarget = this.getPlacementTarget(true);
             if (!fluidTarget) return;
             if (fluidTarget.block === BlockType.WATER) {
                 this.world.setBlock(fluidTarget.x, fluidTarget.y, fluidTarget.z, BlockType.AIR);
@@ -607,36 +889,37 @@ export class Player {
         }
 
         // Otherwise, place block from held item
-        if (!target) return;
+        const placementTarget = target || this.getPlacementTarget();
+        if (!placementTarget) return;
         if (!held || !isPlaceable(held.id)) return;
 
-        let px = target.x + target.nx;
-        let py = target.y + target.ny;
-        let pz = target.z + target.nz;
+        let px = placementTarget.x + placementTarget.nx;
+        let py = placementTarget.y + placementTarget.ny;
+        let pz = placementTarget.z + placementTarget.nz;
 
         if (held.id === BlockType.TORCH) {
-            if (!isSolid(target.block)) return;
+            if (!isSolid(placementTarget.block)) return;
 
-            if (target.ny < 0) return;
+            if (placementTarget.ny < 0) return;
 
-            if (target.ny > 0) {
-                px = target.x;
-                py = target.y + 1;
-                pz = target.z;
+            if (placementTarget.ny > 0) {
+                px = placementTarget.x;
+                py = placementTarget.y + 1;
+                pz = placementTarget.z;
             }
 
-            const supportX = px - target.nx;
-            const supportY = py - target.ny;
-            const supportZ = pz - target.nz;
-            if (!isSolid(this.world.getBlock(supportX, supportY, supportZ))) return;
+            const supportX = px - placementTarget.nx;
+            const supportY = py - placementTarget.ny;
+            const supportZ = pz - placementTarget.nz;
+                if (!this.world.isSolidAtPosition(supportX + 0.5, supportY + 0.5, supportZ + 0.5)) return;
         }
 
         if (held.id === BlockType.BED) {
-            if (target.ny <= 0 || !isSolid(target.block)) return;
+            if (placementTarget.ny <= 0 || !isSolid(placementTarget.block)) return;
 
-            px = target.x;
-            py = target.y + 1;
-            pz = target.z;
+            px = placementTarget.x;
+            py = placementTarget.y + 1;
+            pz = placementTarget.z;
 
             const forward = new THREE.Vector3();
             this.camera.getWorldDirection(forward);
@@ -653,13 +936,17 @@ export class Player {
             const pz2 = pz + dz;
 
             if (!this.isReplaceableAt(px, py, pz) || !this.isReplaceableAt(px2, py2, pz2)) return;
-            if (!isSolid(this.world.getBlock(px, py - 1, pz))) return;
-            if (!isSolid(this.world.getBlock(px2, py2 - 1, pz2))) return;
+                if (!this.world.isSolidAtPosition(px + 0.5, py - 1, pz + 0.5)) return;
+                if (!this.world.isSolidAtPosition(px2 + 0.5, py2 - 1, pz2 + 0.5)) return;
             if (this.isCellInsidePlayer(px, py, pz) || this.isCellInsidePlayer(px2, py2, pz2)) return;
 
             this.world.setBlock(px, py, pz, BlockType.BED);
             this.world.setBlock(px2, py2, pz2, BlockType.BED);
             this.inventory.useHeldItem();
+            if (this.onBlockPlace) {
+                this.onBlockPlace(px, py, pz, BlockType.BED);
+                this.onBlockPlace(px2, py2, pz2, BlockType.BED);
+            }
             return;
         }
 
@@ -669,24 +956,20 @@ export class Player {
 
         this.world.setBlock(px, py, pz, held.id);
         this.inventory.useHeldItem();
+        if (this.onBlockPlace) this.onBlockPlace(px, py, pz, held.id);
     }
 
     /** Simple AABB collision against world blocks (water = non-solid) */
     collides(x, y, z) {
         const hw = PLAYER_WIDTH;
-        const minX = Math.floor(x - hw);
-        const maxX = Math.floor(x + hw);
-        const minY = Math.floor(y - PLAYER_HEIGHT);
-        const maxY = Math.floor(y + 0.18);
-        const minZ = Math.floor(z - hw);
-        const maxZ = Math.floor(z + hw);
+        const ySamples = [y - PLAYER_HEIGHT + 0.05, y - PLAYER_HEIGHT * 0.45, y - 0.2, y + 0.1];
+        const xSamples = [x - hw, x, x + hw];
+        const zSamples = [z - hw, z, z + hw];
 
-        for (let by = minY; by <= maxY; by++) {
-            for (let bz = minZ; bz <= maxZ; bz++) {
-                for (let bx = minX; bx <= maxX; bx++) {
-                    if (isSolid(this.world.getBlock(bx, by, bz))) {
-                        return true;
-                    }
+        for (const sy of ySamples) {
+            for (const sx of xSamples) {
+                for (const sz of zSamples) {
+                    if (this.world.isSolidAtPosition(sx, sy, sz)) return true;
                 }
             }
         }
@@ -696,19 +979,14 @@ export class Player {
     /** Check if position overlaps water blocks */
     isPositionInWater(x, y, z) {
         const hw = PLAYER_WIDTH;
-        const minX = Math.floor(x - hw);
-        const maxX = Math.floor(x + hw);
-        const minY = Math.floor(y - PLAYER_HEIGHT);
-        const maxY = Math.floor(y + 0.18);
-        const minZ = Math.floor(z - hw);
-        const maxZ = Math.floor(z + hw);
+        const ySamples = [y - PLAYER_HEIGHT + 0.05, y - PLAYER_HEIGHT * 0.45, y - 0.2, y + 0.1];
+        const xSamples = [x - hw, x, x + hw];
+        const zSamples = [z - hw, z, z + hw];
 
-        for (let by = minY; by <= maxY; by++) {
-            for (let bz = minZ; bz <= maxZ; bz++) {
-                for (let bx = minX; bx <= maxX; bx++) {
-                    if (this.world.getBlock(bx, by, bz) === BlockType.WATER) {
-                        return true;
-                    }
+        for (const sy of ySamples) {
+            for (const sx of xSamples) {
+                for (const sz of zSamples) {
+                    if (this.world.getMaterialAtPosition(sx, sy, sz, true) === BlockType.WATER) return true;
                 }
             }
         }
@@ -717,19 +995,14 @@ export class Player {
 
     isPositionInLava(x, y, z) {
         const hw = PLAYER_WIDTH;
-        const minX = Math.floor(x - hw);
-        const maxX = Math.floor(x + hw);
-        const minY = Math.floor(y - PLAYER_HEIGHT);
-        const maxY = Math.floor(y + 0.18);
-        const minZ = Math.floor(z - hw);
-        const maxZ = Math.floor(z + hw);
+        const ySamples = [y - PLAYER_HEIGHT + 0.05, y - PLAYER_HEIGHT * 0.45, y - 0.2, y + 0.1];
+        const xSamples = [x - hw, x, x + hw];
+        const zSamples = [z - hw, z, z + hw];
 
-        for (let by = minY; by <= maxY; by++) {
-            for (let bz = minZ; bz <= maxZ; bz++) {
-                for (let bx = minX; bx <= maxX; bx++) {
-                    if (this.world.getBlock(bx, by, bz) === BlockType.LAVA) {
-                        return true;
-                    }
+        for (const sy of ySamples) {
+            for (const sx of xSamples) {
+                for (const sz of zSamples) {
+                    if (this.world.getMaterialAtPosition(sx, sy, sz, true) === BlockType.LAVA) return true;
                 }
             }
         }
@@ -738,18 +1011,12 @@ export class Player {
 
     /** Check if the head (eye level) is submerged */
     isHeadInWater() {
-        const bx = Math.floor(this.position.x);
-        const by = Math.floor(this.position.y);
-        const bz = Math.floor(this.position.z);
-        return this.world.getBlock(bx, by, bz) === BlockType.WATER;
+        return this.world.getMaterialAtPosition(this.position.x, this.position.y, this.position.z, true) === BlockType.WATER;
     }
 
     /** Check if player is on a ladder */
     isOnLadder() {
-        const bx = Math.floor(this.position.x);
-        const by = Math.floor(this.position.y - 0.5);
-        const bz = Math.floor(this.position.z);
-        return this.world.getBlock(bx, by, bz) === BlockType.LADDER;
+        return this.world.getMaterialAtPosition(this.position.x, this.position.y - 0.5, this.position.z, true) === BlockType.LADDER;
     }
 
     // ——— Update ———
@@ -891,6 +1158,8 @@ export class Player {
         if (this.keys.left) move.sub(right);
 
         if (move.length() > 0) move.normalize().multiplyScalar(speed);
+        const horizontalSpeed = move.length();
+        const adaptiveStepHeight = this.getAdaptiveStepHeight(horizontalSpeed);
 
         this.velocity.x = move.x;
         this.velocity.z = move.z;
@@ -917,17 +1186,31 @@ export class Player {
         const wasOnGround = this.onGround;
 
         const newX = this.position.x + this.velocity.x * dt;
-        if (!this.collides(newX, this.position.y, this.position.z)) {
-            this.position.x = newX;
-        } else {
-            this.velocity.x = 0;
-        }
-
         const newZ = this.position.z + this.velocity.z * dt;
-        if (!this.collides(this.position.x, this.position.y, newZ)) {
+        const attemptedCombinedMove = Math.abs(this.velocity.x) > 0 || Math.abs(this.velocity.z) > 0;
+
+        if (attemptedCombinedMove && !this.collides(newX, this.position.y, newZ)) {
+            this.position.x = newX;
             this.position.z = newZ;
+        } else if (attemptedCombinedMove && this.tryStepMove(newX, newZ, adaptiveStepHeight)) {
+            // handled by adaptive stepping over uphill micro terrain
         } else {
-            this.velocity.z = 0;
+            if (!this.collides(newX, this.position.y, this.position.z)) {
+                this.position.x = newX;
+            } else if (this.tryStepMove(newX, this.position.z, adaptiveStepHeight)) {
+                // handled by axis-aligned step
+            } else {
+                this.velocity.x = 0;
+            }
+
+            const slideZ = this.position.z + this.velocity.z * dt;
+            if (!this.collides(this.position.x, this.position.y, slideZ)) {
+                this.position.z = slideZ;
+            } else if (this.tryStepMove(this.position.x, slideZ, adaptiveStepHeight)) {
+                // handled by axis-aligned step
+            } else {
+                this.velocity.z = 0;
+            }
         }
 
         const newY = this.position.y + this.velocity.y * dt;
@@ -937,6 +1220,28 @@ export class Player {
         } else {
             if (this.velocity.y < 0) this.onGround = true;
             this.velocity.y = 0;
+        }
+
+        if (!this.inWater && this.velocity.y <= 0) {
+            const footY = this.position.y - PLAYER_HEIGHT;
+            const supportY = this.getTallestSupportUnder(
+                this.position.x,
+                this.position.z,
+                footY,
+                0,
+                GROUND_SNAP_DISTANCE + MICRO_UNIT,
+                2,
+            );
+
+            if (supportY !== null) {
+                const desiredY = supportY + PLAYER_HEIGHT;
+                const footDelta = footY - supportY;
+                if (footDelta >= -SUPPORT_PROBE_EPSILON && footDelta <= GROUND_SNAP_DISTANCE + MICRO_UNIT) {
+                    this.position.y = desiredY;
+                    this.onGround = true;
+                    this.velocity.y = 0;
+                }
+            }
         }
 
         // ——— Fall damage ———
@@ -982,9 +1287,20 @@ export class Player {
         const euler = new THREE.Euler(this.rotation.pitch, this.rotation.yaw, 0, 'YXZ');
         this.camera.quaternion.setFromEuler(euler);
 
-        const target = this.getTargetBlock();
+        const target = this.getTargetVoxel() || this.getTargetBlock();
         if (target) {
-            this.highlightBox.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
+            if (target.micro) {
+                const size = MICRO_UNIT * 1.05;
+                this.highlightBox.scale.set(size, size, size);
+                this.highlightBox.position.set(
+                    Math.floor(target.hitPoint.x / MICRO_UNIT) * MICRO_UNIT + MICRO_UNIT * 0.5,
+                    Math.floor(target.hitPoint.y / MICRO_UNIT) * MICRO_UNIT + MICRO_UNIT * 0.5,
+                    Math.floor(target.hitPoint.z / MICRO_UNIT) * MICRO_UNIT + MICRO_UNIT * 0.5,
+                );
+            } else {
+                this.highlightBox.scale.set(1, 1, 1);
+                this.highlightBox.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
+            }
             this.highlightBox.visible = true;
         } else {
             this.highlightBox.visible = false;

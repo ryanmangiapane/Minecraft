@@ -188,8 +188,7 @@ class DroppedItem {
         const by = Math.floor(newY);
         const bz = Math.floor(newZ);
 
-        const blockBelow = world.getBlock(bx, by, bz);
-        const isBlockSolidHere = isSolid(blockBelow);
+        const isBlockSolidHere = world.isSolidAtPosition(newX, newY, newZ);
 
         if (isBlockSolidHere) {
             // Land on top of block

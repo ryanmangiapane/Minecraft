@@ -413,6 +413,53 @@ export class NatureRenderer {
     }
 
     /**
+     * Remove grass instances near a world position (e.g. when a block is placed).
+     * Zeroes the scale of any grass blade within `radius` of (wx, wz).
+     */
+    removeGrassAt(wx, wz, radius = 0.6) {
+        const cx = Math.floor(wx / NATURE_CHUNK_SIZE);
+        const cz = Math.floor(wz / NATURE_CHUNK_SIZE);
+
+        // Check the chunk and its immediate neighbours (position may be near edge)
+        const _mat = new THREE.Matrix4();
+        const _pos = new THREE.Vector3();
+        const _quat = new THREE.Quaternion();
+        const _scl = new THREE.Vector3();
+        const r2 = radius * radius;
+
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dz = -1; dz <= 1; dz++) {
+                const key = this._key(cx + dx, cz + dz);
+                const cd = this.chunks.get(key);
+                if (!cd) continue;
+
+                for (const mesh of cd.meshes) {
+                    if (!mesh.isInstancedMesh || !mesh.name.startsWith('grass_')) continue;
+
+                    let changed = false;
+                    for (let i = 0; i < mesh.count; i++) {
+                        mesh.getMatrixAt(i, _mat);
+                        _mat.decompose(_pos, _quat, _scl);
+
+                        const ddx = _pos.x - wx;
+                        const ddz = _pos.z - wz;
+                        if (ddx * ddx + ddz * ddz < r2) {
+                            // Zero out instance by setting scale to 0
+                            _scl.set(0, 0, 0);
+                            _mat.compose(_pos, _quat, _scl);
+                            mesh.setMatrixAt(i, _mat);
+                            changed = true;
+                        }
+                    }
+                    if (changed) {
+                        mesh.instanceMatrix.needsUpdate = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Is this renderer ready (initial load complete)?
      */
     get ready() { return this._ready; }

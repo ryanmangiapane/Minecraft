@@ -10,9 +10,10 @@ import { CraftingGrid, RECIPES } from './crafting.js';
 import { DroppedItemManager } from './entities.js';
 import { MobManager } from './mobs.js';
 import { getBlockMaterials } from './textures.js';
+import { NatureRenderer } from './nature/NatureRenderer.js';
 
 // ——— Scene Setup ———
-const renderer = new THREE.WebGLRenderer({ antialias: false });
+const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setClearColor(0x87CEEB);
@@ -20,7 +21,7 @@ renderer.autoClear = false;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0x87CEEB, 60, 120);
+scene.fog = new THREE.Fog(0x87CEEB, 70, 160);
 
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 200);
 
@@ -130,6 +131,9 @@ inventory.addItem(BlockType.WOOD, 8);
 inventory.addItem(BlockType.DIRT, 16);
 inventory.addItem(ItemType.APPLE, 3);
 inventory.addItem(BlockType.BED, 1);
+inventory.addItem(ItemType.WOODEN_PICKAXE, 1);
+inventory.addItem(ItemType.WOODEN_AXE, 1);
+inventory.addItem(ItemType.WOODEN_SHOVEL, 1);
 inventory.addItem(ItemType.WOODEN_SWORD, 1);
 inventory.addItem(BlockType.TORCH, 8);
 inventory.addItem(ItemType.WATER_BUCKET, 1);
@@ -139,7 +143,47 @@ const world = new World(scene, 42);
 const player = new Player(camera, world, inventory);
 const spawnX = 0.5;
 const spawnZ = 0.5;
-const spawnY = world.getSpawnHeight(spawnX, spawnZ);
+
+// ——— Nature Renderer (realistic world) ———
+const natureRenderer = new NatureRenderer(scene, 42);
+
+// Hook nature terrain into the world for collision
+world.natureRenderer = natureRenderer;
+// Hide old micro-terrain rendering
+world.microTerrain.group.visible = false;
+world.microvoxels.group.visible = false;
+
+// Loading screen DOM references
+const loadingScreen = document.getElementById('loading-screen');
+const loadingBarFill = document.getElementById('loading-bar-fill');
+const loadingStatus  = document.getElementById('loading-status');
+
+let natureReady = false;
+
+natureRenderer.onProgress = (loaded, total) => {
+    const pct = Math.round((loaded / total) * 100);
+    if (loadingBarFill) loadingBarFill.style.width = pct + '%';
+    if (loadingStatus) loadingStatus.textContent =
+        `Loading chunks... ${loaded} / ${total}`;
+};
+
+natureRenderer.onReady = () => {
+    natureReady = true;
+    if (loadingStatus) loadingStatus.textContent = 'Done!';
+    // Fade out loading screen
+    setTimeout(() => {
+        if (loadingScreen) loadingScreen.classList.add('hidden');
+        setTimeout(() => {
+            if (loadingScreen) loadingScreen.style.display = 'none';
+        }, 900);
+    }, 300);
+};
+
+// Start loading nature chunks around spawn
+natureRenderer.startInitialLoad(spawnX, spawnZ);
+
+// Use nature terrain for spawn height
+const spawnY = natureRenderer.getSpawnHeight(spawnX, spawnZ);
 player.position.set(spawnX, spawnY, spawnZ);
 player.spawnPoint.set(spawnX, spawnY, spawnZ);
 scene.add(player.highlightBox);
@@ -148,6 +192,56 @@ scene.add(player.mineBreakOverlay);
 // ——— Dropped Items & Mobs ———
 const droppedItems = new DroppedItemManager(scene, world);
 const mobManager = new MobManager(scene, world);
+
+// ——— Placed Block Visual Manager ———
+// The old chunk mesh system is hidden; this renders player-placed blocks as cubes.
+class PlacedBlockManager {
+    constructor(scene) {
+        this.scene = scene;
+        this.blocks = new Map(); // "x,y,z" → THREE.Mesh
+        this._boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    }
+
+    _key(x, y, z) { return `${x},${y},${z}`; }
+
+    add(x, y, z, blockType) {
+        const key = this._key(x, y, z);
+        // Remove existing if any
+        this.remove(x, y, z);
+
+        const mats = getBlockMaterials(blockType);
+        if (!mats) return; // unknown block type
+
+        const mesh = new THREE.Mesh(this._boxGeo, mats);
+        mesh.position.set(x + 0.5, y + 0.5, z + 0.5);
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        this.scene.add(mesh);
+        this.blocks.set(key, mesh);
+    }
+
+    remove(x, y, z) {
+        const key = this._key(x, y, z);
+        const mesh = this.blocks.get(key);
+        if (mesh) {
+            this.scene.remove(mesh);
+            this.blocks.delete(key);
+        }
+    }
+}
+
+const placedBlockManager = new PlacedBlockManager(scene);
+
+// Wire up player block placement callbacks
+player.onBlockPlace = (x, y, z, blockType) => {
+    placedBlockManager.add(x, y, z, blockType);
+    // Remove grass at the placed block position
+    natureRenderer.removeGrassAt(x + 0.5, z + 0.5, 0.7);
+};
+
+player.onBlockRemove = (x, y, z) => {
+    placedBlockManager.remove(x, y, z);
+};
 
 class TorchLightManager {
     constructor(scene, world) {
@@ -2043,15 +2137,15 @@ function updateDayNightCycle(dt) {
     const sunMax = 0.9;
     sunLight.intensity = sunMin + (sunMax - sunMin) * brightness;
 
-    // Sun position (rotate around)
-    const sunX = Math.cos(sunAngle) * 80;
-    const sunY = Math.sin(sunAngle) * 100 + 20;
+    // Sun position (rotate around) — noon (t=0.5) = overhead, midnight (t=0) = below
+    const sunX = -Math.sin(sunAngle) * 80;
+    const sunY = -Math.cos(sunAngle) * 100 + 20;
     sunLight.position.set(sunX, sunY, 30);
 
     // Position sun/moon visuals (orbit radius inside the sky sphere)
     const orbitR = 140;
     const sunVisX = -Math.sin(sunAngle) * orbitR;
-    const sunVisY = Math.cos(sunAngle) * orbitR;
+    const sunVisY = -Math.cos(sunAngle) * orbitR;
     const sunVisZ = 0;
 
     sunGroup.position.copy(camera.position);
@@ -2067,7 +2161,7 @@ function updateDayNightCycle(dt) {
     moonGlowMesh.lookAt(camera.position);
 
     // Fade sun/moon when below horizon
-    const sunAbove = Math.sin(sunAngle); // >0 = sun above horizon
+    const sunAbove = -Math.cos(sunAngle); // >0 = sun above horizon (noon=1, midnight=-1)
     sunMesh.visible = sunAbove > -0.1;
     sunGlowMesh.visible = sunAbove > -0.1;
     sunMat.opacity = Math.max(0, Math.min(1, sunAbove * 3 + 0.3));
@@ -2147,6 +2241,7 @@ function gameLoop(now) {
     // Update
     player.update(dt);
     world.update(player.position.x, player.position.z, dt);
+    natureRenderer.update(player.position.x, player.position.z, dt);
 
     // Spawn pending villagers from newly generated villages
     while (world.pendingVillagers.length > 0) {
@@ -2254,7 +2349,8 @@ function gameLoop(now) {
     // Cave darkness (reduced by nearby torches)
     const px = Math.floor(player.position.x);
     const pz = Math.floor(player.position.z);
-    const surfaceY = world.getHeight(px, pz);
+    const surfaceY = natureReady ? natureRenderer.getHeightAt(player.position.x, player.position.z)
+                                 : world.getHeight(px, pz);
     const depth = surfaceY - player.position.y;
     const underground = Math.max(0, Math.min(1, (depth - 2) / 16));
     const nearestTorch = torchLights.getNearestTorchDistance(player.position);
@@ -2270,7 +2366,8 @@ function gameLoop(now) {
     debugEl.innerHTML = [
         `FPS: ${fps}`,
         `XYZ: ${pos.x.toFixed(1)} / ${pos.y.toFixed(1)} / ${pos.z.toFixed(1)}`,
-        `Chunks: ${world.chunks.size}`,
+        `Chunks: ${world.chunks.size} | Nature: ${natureRenderer.chunks.size}`,
+        `Biome: ${natureRenderer.getBiomeAt(pos.x, pos.z)}`,
         `Held: ${heldName}`,
         `HP: ${player.health}/${Player.MAX_HEALTH} | Food: ${player.hunger}/${Player.MAX_HUNGER}`,
         `Armor: ${inventory.getArmorDefense()} | XP: Lv${inventory.level} (${inventory.xp}/${inventory.xpForNextLevel()})`,
