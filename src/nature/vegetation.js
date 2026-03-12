@@ -145,10 +145,14 @@ export function buildGrass(cx, cz, getHeight, getBiomeAt, seed) {
 
     // Collect per‑instance data
     const instances = [];
-    const spacing = 0.15;   // tight grid → high density (~11 000 candidates/chunk)
+    const MAX_GRASS_PER_CHUNK = 40000;  // GPU budget cap
+    const spacing = 0.050;  // ultra-dense grid → ~100 000 candidates/chunk
 
     for (let lx = 0; lx < NATURE_CHUNK_SIZE; lx += spacing) {
+        if (instances.length >= MAX_GRASS_PER_CHUNK) break;
         for (let lz = 0; lz < NATURE_CHUNK_SIZE; lz += spacing) {
+            if (instances.length >= MAX_GRASS_PER_CHUNK) break;
+
             // Random jitter — prevents any visible grid pattern
             const wx = worldX + lx + rng.range(-0.07, 0.07);
             const wz = worldZ + lz + rng.range(-0.07, 0.07);
@@ -220,9 +224,12 @@ export function buildGrass(cx, cz, getHeight, getBiomeAt, seed) {
 
     mesh.instanceMatrix.needsUpdate = true;
     mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
-    mesh.frustumCulled = false;
     mesh.receiveShadow = true;
     mesh.name = `grass_${cx}_${cz}`;
+
+    // Compute bounding box so Three.js can frustum-cull entire chunk at once
+    mesh.computeBoundingBox();
+    mesh.computeBoundingSphere();
     return mesh;
 }
 
@@ -272,14 +279,17 @@ function getFlowerMat(color) {
 
 /**
  * Build flower instances for a chunk.
- * Returns a THREE.Group with stem + petal meshes, one InstancedMesh per flower type.
+ * Uses InstancedMesh to batch all stems, petals, and centers into 3 draw calls.
  */
 export function buildFlowers(cx, cz, getHeight, getBiomeAt, seed) {
     const rng = new SeededRandom(seed ^ (cx * 22695477) ^ (cz * 12345));
     const worldX = cx * NATURE_CHUNK_SIZE;
     const worldZ = cz * NATURE_CHUNK_SIZE;
-    const group = new THREE.Group();
-    group.name = `flowers_${cx}_${cz}`;
+
+    // Collect flower data first, then batch into InstancedMeshes
+    const stemData  = [];   // { x, y, z, scaleY }
+    const petalData = [];   // { x, y, z, sx, sy, sz, color }
+    const centerData = [];  // { x, y, z, s, color }
 
     const spacing = 0.8;
 
@@ -300,29 +310,66 @@ export function buildFlowers(cx, cz, getHeight, getBiomeAt, seed) {
             if (!fc) continue;
 
             const stemH = rng.range(0.1, 0.35);
-
-            // Stem
-            const stem = new THREE.Mesh(getStemGeo(), getFlowerMat(0x3a6a1a));
-            stem.position.set(wx, h + stemH * 0.5, wz);
-            stem.scale.set(1, stemH, 1);
-            group.add(stem);
-
-            // Petals (small sphere)
-            const petal = new THREE.Mesh(getPetalGeo(), getFlowerMat(fc.petal));
-            petal.position.set(wx, h + stemH + 0.03, wz);
             const petalScale = rng.range(0.7, 1.3);
-            petal.scale.set(petalScale, petalScale * 0.6, petalScale);
-            group.add(petal);
 
-            // Center dot
-            const center = new THREE.Mesh(getPetalGeo(), getFlowerMat(fc.center));
-            center.position.set(wx, h + stemH + 0.05, wz);
-            center.scale.setScalar(petalScale * 0.35);
-            group.add(center);
+            stemData.push({ x: wx, y: h + stemH * 0.5, z: wz, scaleY: stemH });
+            petalData.push({ x: wx, y: h + stemH + 0.03, z: wz, sx: petalScale, sy: petalScale * 0.6, sz: petalScale, color: fc.petal });
+            centerData.push({ x: wx, y: h + stemH + 0.05, z: wz, s: petalScale * 0.35, color: fc.center });
         }
     }
 
-    return group.children.length > 0 ? group : null;
+    if (stemData.length === 0) return null;
+
+    const group = new THREE.Group();
+    group.name = `flowers_${cx}_${cz}`;
+
+    const _m = new THREE.Matrix4();
+    const _p = new THREE.Vector3();
+    const _q = new THREE.Quaternion();
+    const _s = new THREE.Vector3();
+
+    // Stems — single InstancedMesh
+    const stemMesh = new THREE.InstancedMesh(getStemGeo(), getFlowerMat(0x3a6a1a), stemData.length);
+    for (let i = 0; i < stemData.length; i++) {
+        const d = stemData[i];
+        _p.set(d.x, d.y, d.z); _s.set(1, d.scaleY, 1); _q.identity();
+        _m.compose(_p, _q, _s); stemMesh.setMatrixAt(i, _m);
+    }
+    stemMesh.instanceMatrix.needsUpdate = true;
+    stemMesh.computeBoundingBox(); stemMesh.computeBoundingSphere();
+    group.add(stemMesh);
+
+    // Petals — single InstancedMesh with per-instance color
+    const petalMesh = new THREE.InstancedMesh(getPetalGeo(), getFlowerMat(0xffffff), petalData.length);
+    const petalColors = new Float32Array(petalData.length * 3);
+    for (let i = 0; i < petalData.length; i++) {
+        const d = petalData[i];
+        _p.set(d.x, d.y, d.z); _s.set(d.sx, d.sy, d.sz); _q.identity();
+        _m.compose(_p, _q, _s); petalMesh.setMatrixAt(i, _m);
+        const c = new THREE.Color(d.color);
+        petalColors[i * 3] = c.r; petalColors[i * 3 + 1] = c.g; petalColors[i * 3 + 2] = c.b;
+    }
+    petalMesh.instanceMatrix.needsUpdate = true;
+    petalMesh.instanceColor = new THREE.InstancedBufferAttribute(petalColors, 3);
+    petalMesh.computeBoundingBox(); petalMesh.computeBoundingSphere();
+    group.add(petalMesh);
+
+    // Centers — single InstancedMesh with per-instance color
+    const centerMesh = new THREE.InstancedMesh(getPetalGeo(), getFlowerMat(0xffffff), centerData.length);
+    const centerColors = new Float32Array(centerData.length * 3);
+    for (let i = 0; i < centerData.length; i++) {
+        const d = centerData[i];
+        _p.set(d.x, d.y, d.z); _s.setScalar(d.s); _q.identity();
+        _m.compose(_p, _q, _s); centerMesh.setMatrixAt(i, _m);
+        const c = new THREE.Color(d.color);
+        centerColors[i * 3] = c.r; centerColors[i * 3 + 1] = c.g; centerColors[i * 3 + 2] = c.b;
+    }
+    centerMesh.instanceMatrix.needsUpdate = true;
+    centerMesh.instanceColor = new THREE.InstancedBufferAttribute(centerColors, 3);
+    centerMesh.computeBoundingBox(); centerMesh.computeBoundingSphere();
+    group.add(centerMesh);
+
+    return group;
 }
 
 // ─── Bushes ─────────────────────────────────────────────────────────────────
@@ -338,17 +385,27 @@ function getBushLeafGeo() {
     return _bushLeafGeo;
 }
 
+// Bush material cache — prevents creating a new material per sphere
+const _bushMats = new Map();
+function getBushMat(hexColor) {
+    if (!_bushMats.has(hexColor)) {
+        _bushMats.set(hexColor, new THREE.MeshLambertMaterial({ color: hexColor }));
+    }
+    return _bushMats.get(hexColor);
+}
+
 /**
  * Build bush instances for a chunk.
- * Each bush is a cluster of overlapping spheres with varying colors for a leafy look.
+ * Uses InstancedMesh to batch all bush spheres into 2 draw calls (dodeca + icosa).
  */
 export function buildBushes(cx, cz, getHeight, getBiomeAt, seed) {
     const rng = new SeededRandom(seed ^ (cx * 91827365) ^ (cz * 54637281));
     const worldX = cx * NATURE_CHUNK_SIZE;
     const worldZ = cz * NATURE_CHUNK_SIZE;
 
-    const group = new THREE.Group();
-    group.name = `bushes_${cx}_${cz}`;
+    // Collect all bush sphere transforms + colors, split by geometry type
+    const dodecInst = [];  // { x, y, z, sx, sy, sz, rx, ry, rz, r, g, b }
+    const icoInst   = [];
 
     const spacing = 1.5;
 
@@ -367,7 +424,6 @@ export function buildBushes(cx, cz, getHeight, getBiomeAt, seed) {
             const bushH = rng.range(0.25, 0.65);
             const bushW = rng.range(0.3, 0.7);
 
-            // Pick bush colours from the biome palette — darker / brighter variants
             const baseColor = new THREE.Color(bd.groundColors[1] || bd.groundColors[0]);
             const darkColor = baseColor.clone().multiplyScalar(0.55);
             darkColor.g = Math.min(1, darkColor.g * 1.3);
@@ -380,55 +436,69 @@ export function buildBushes(cx, cz, getHeight, getBiomeAt, seed) {
 
             const bushColors = [darkColor, midColor, lightColor];
 
-            // Multiple overlapping spheres for a natural leafy cluster
             const clusterCount = rng.int(3, 6);
             for (let c = 0; c < clusterCount; c++) {
                 const offsetX = rng.range(-bushW * 0.4, bushW * 0.4);
                 const offsetY = rng.range(-bushH * 0.15, bushH * 0.3);
                 const offsetZ = rng.range(-bushW * 0.4, bushW * 0.4);
                 const subScale = rng.range(0.4, 0.75);
-
                 const color = rng.pick(bushColors);
-                const mat = new THREE.MeshLambertMaterial({
-                    color: color.getHex(),
-                    transparent: true,
-                    opacity: 0.92,
+                const useDodec = rng.chance(0.5);
+                const arr = useDodec ? dodecInst : icoInst;
+                arr.push({
+                    x: wx + offsetX, y: h + bushH * 0.5 + offsetY, z: wz + offsetZ,
+                    sx: bushW * subScale, sy: bushH * subScale, sz: bushW * subScale,
+                    rx: rng.range(-0.2, 0.2), ry: rng.range(0, Math.PI * 2), rz: rng.range(-0.2, 0.2),
+                    r: color.r, g: color.g, b: color.b,
                 });
-
-                // Alternate between dodecahedron and icosahedron for shape variety
-                const geo = rng.chance(0.5) ? getBushGeo() : getBushLeafGeo();
-                const mesh = new THREE.Mesh(geo, mat);
-                mesh.position.set(
-                    wx + offsetX,
-                    h + bushH * 0.5 + offsetY,
-                    wz + offsetZ,
-                );
-                mesh.scale.set(
-                    bushW * subScale,
-                    bushH * subScale,
-                    bushW * subScale,
-                );
-                mesh.rotation.set(
-                    rng.range(-0.2, 0.2),
-                    rng.range(0, Math.PI * 2),
-                    rng.range(-0.2, 0.2),
-                );
-                mesh.receiveShadow = true;
-                group.add(mesh);
             }
 
-            // Inner darker core cluster for depth
-            const coreMat = new THREE.MeshLambertMaterial({
-                color: darkColor.clone().multiplyScalar(0.7).getHex(),
+            // Core
+            const coreColor = darkColor.clone().multiplyScalar(0.7);
+            dodecInst.push({
+                x: wx, y: h + bushH * 0.35, z: wz,
+                sx: bushW * 0.5, sy: bushH * 0.4, sz: bushW * 0.5,
+                rx: 0, ry: 0, rz: 0,
+                r: coreColor.r, g: coreColor.g, b: coreColor.b,
             });
-            const core = new THREE.Mesh(getBushGeo(), coreMat);
-            core.position.set(wx, h + bushH * 0.35, wz);
-            core.scale.set(bushW * 0.5, bushH * 0.4, bushW * 0.5);
-            group.add(core);
         }
     }
 
-    return group.children.length > 0 ? group : null;
+    if (dodecInst.length === 0 && icoInst.length === 0) return null;
+
+    const group = new THREE.Group();
+    group.name = `bushes_${cx}_${cz}`;
+    const _m = new THREE.Matrix4();
+    const _p = new THREE.Vector3();
+    const _q = new THREE.Quaternion();
+    const _s = new THREE.Vector3();
+    const _e = new THREE.Euler();
+
+    function buildBushBatch(geo, data) {
+        if (data.length === 0) return;
+        const mat = getBushMat(0x448833); // base color, overridden by instance color
+        const mesh = new THREE.InstancedMesh(geo, mat, data.length);
+        const colors = new Float32Array(data.length * 3);
+        for (let i = 0; i < data.length; i++) {
+            const d = data[i];
+            _p.set(d.x, d.y, d.z);
+            _e.set(d.rx, d.ry, d.rz); _q.setFromEuler(_e);
+            _s.set(d.sx, d.sy, d.sz);
+            _m.compose(_p, _q, _s);
+            mesh.setMatrixAt(i, _m);
+            colors[i * 3] = d.r; colors[i * 3 + 1] = d.g; colors[i * 3 + 2] = d.b;
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
+        mesh.receiveShadow = true;
+        mesh.computeBoundingBox(); mesh.computeBoundingSphere();
+        group.add(mesh);
+    }
+
+    buildBushBatch(getBushGeo(), dodecInst);
+    buildBushBatch(getBushLeafGeo(), icoInst);
+
+    return group;
 }
 
 // ─── Ferns & mushrooms (small detail objects) ───────────────────────────────
@@ -494,7 +564,7 @@ export function buildDetails(cx, cz, getHeight, getBiomeAt, seed) {
 
             // Moss clumps
             if (bd.flowers && bd.flowers.includes('moss_clump') && rng.chance(0.1)) {
-                const moss = new THREE.Mesh(getBushGeo(), new THREE.MeshLambertMaterial({ color: 0x3a5a22 }));
+                const moss = new THREE.Mesh(getBushGeo(), getBushMat(0x3a5a22));
                 moss.position.set(wx, h + 0.03, wz);
                 moss.scale.set(rng.range(0.1, 0.25), rng.range(0.03, 0.06), rng.range(0.1, 0.25));
                 group.add(moss);

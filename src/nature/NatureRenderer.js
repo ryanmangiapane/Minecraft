@@ -35,11 +35,18 @@ class NatureChunkData {
     disposeFrom(scene) {
         for (const obj of this.meshes) {
             scene.remove(obj);
-            // Only dispose non-shared geometries (terrain mesh).
-            // Tree/vegetation/rock meshes use shared cached geometry & materials,
-            // so we must NOT dispose those — just remove from scene.
             if (obj.isGroup) {
-                obj.traverse(child => { scene.remove(child); });
+                obj.traverse(child => {
+                    scene.remove(child);
+                    // Dispose InstancedMesh instance buffers
+                    if (child.isInstancedMesh) {
+                        if (child.instanceColor) child.instanceColor = null;
+                    }
+                });
+            }
+            // Dispose InstancedMesh instance buffers on top-level objects
+            if (obj.isInstancedMesh && obj.instanceColor) {
+                obj.instanceColor = null;
             }
         }
         // Terrain mesh is unique per chunk, safe to dispose

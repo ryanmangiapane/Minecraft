@@ -660,12 +660,12 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
 
     if (sp.crownShape === 'conical') {
         // Conical: stacked rings narrowing to a point
-        const layers = rng.int(5, 9);
+        const layers = rng.int(14, 25);
         for (let i = 0; i < layers; i++) {
             const t = i / layers;
             const layerY = height * (0.25 + t * 0.72);
             const layerR = crownR * (1 - t * 0.88);
-            const count = Math.max(3, Math.round((1 - t) * 8));
+            const count = Math.max(6, Math.round((1 - t) * 28));
             for (let j = 0; j < count; j++) {
                 const a = (j / count) * Math.PI * 2 + rng.range(-0.25, 0.25);
                 const r = layerR * rng.range(0.55, 1.0);
@@ -675,8 +675,10 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
                 addCard(cx, layerY, cz, s, cx, 0.2, cz);
             }
         }
-        // Tip card
-        addCard(0, height * 0.97, 0, rng.range(0.15, 0.28), 0, 1, 0);
+        // Tip cards
+        for (let i = 0; i < 6; i++) {
+            addCard(rng.range(-0.06, 0.06), height * 0.97 + rng.range(-0.05, 0.05), rng.range(-0.06, 0.06), rng.range(0.12, 0.25), 0, 1, 0);
+        }
 
     } else if (sp.crownShape === 'palm') {
         // Palm fronds radiating from top
@@ -684,8 +686,8 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
         for (let i = 0; i < frondCount; i++) {
             const angle = (i / frondCount) * Math.PI * 2 + rng.range(-0.2, 0.2);
             const frondLen = rng.range(1.5, 3.0);
-            // Place 4‑6 cards along each frond
-            const segs = rng.int(4, 6);
+            // Place 12‑18 cards along each frond
+            const segs = rng.int(12, 18);
             for (let s = 0; s < segs; s++) {
                 const t = (s + 0.5) / segs;
                 const droop = t * t * 1.0;
@@ -699,7 +701,7 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
 
     } else if (sp.crownShape === 'flat') {
         // Flat acacia canopy — wide disk
-        const count = rng.int(20, 35);
+        const count = rng.int(200, 350);
         for (let i = 0; i < count; i++) {
             const a = rng.range(0, Math.PI * 2);
             const r = rng.range(0.15, crownR);
@@ -713,7 +715,7 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
     } else if (sp.crownShape === 'weeping') {
         // Weeping willow — cascading cards from branch tips
         for (const tip of branchTips) {
-            const hangCount = rng.int(4, 8);
+            const hangCount = rng.int(40, 80);
             for (let i = 0; i < hangCount; i++) {
                 const cx = tip.x + rng.range(-0.35, 0.35);
                 const cz = tip.z + rng.range(-0.35, 0.35);
@@ -723,7 +725,7 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
             }
         }
         // Top crown cluster
-        const topCount = rng.int(6, 10);
+        const topCount = rng.int(60, 100);
         for (let i = 0; i < topCount; i++) {
             const a = rng.range(0, Math.PI * 2);
             const r = rng.range(0, crownR * 0.5);
@@ -738,12 +740,12 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
 
     } else if (sp.crownShape === 'columnar') {
         // Tall narrow column
-        const layers = rng.int(6, 10);
+        const layers = rng.int(18, 30);
         for (let i = 0; i < layers; i++) {
             const t = i / layers;
             const layerY = height * (0.18 + t * 0.78);
             const lr = crownR * 0.5 * (0.6 + 0.4 * Math.sin(t * Math.PI));
-            const count = rng.int(4, 6);
+            const count = rng.int(12, 20);
             for (let j = 0; j < count; j++) {
                 const a = (j / count) * Math.PI * 2 + rng.range(-0.2, 0.2);
                 const cx = Math.cos(a) * lr;
@@ -755,7 +757,7 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
 
     } else if (sp.crownShape === 'umbrella') {
         // Wide umbrella canopy (kapok, banyan)
-        const count = rng.int(28, 45);
+        const count = rng.int(280, 450);
         for (let i = 0; i < count; i++) {
             const a = rng.range(0, Math.PI * 2);
             const r = rng.range(0.2, crownR);
@@ -769,7 +771,7 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
     } else if (sp.crownShape === 'spiky') {
         // Joshua tree spiky tufts
         for (const tip of branchTips) {
-            const tuftCount = rng.int(3, 6);
+            const tuftCount = rng.int(30, 60);
             for (let i = 0; i < tuftCount; i++) {
                 const cx = tip.x + rng.range(-0.15, 0.15);
                 const cz = tip.z + rng.range(-0.15, 0.15);
@@ -778,7 +780,7 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
             }
         }
         // Top tuft
-        for (let i = 0; i < 4; i++) {
+        for (let i = 0; i < 40; i++) {
             addCard(
                 rng.range(-0.08, 0.08), height + rng.range(-0.05, 0.15),
                 rng.range(-0.08, 0.08), rng.range(0.12, 0.22), 0, 1, 0
@@ -793,7 +795,7 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
         const crownCenter = height * 0.75;
 
         // Shell cards (outer surface of crown)
-        const shellCount = rng.int(22, 38);
+        const shellCount = rng.int(220, 380);
         const shellPts = fibSphere(shellCount);
         for (const pt of shellPts) {
             const rx = pt.x * crownR * vaseStretch + rng.range(-0.15, 0.15);
@@ -807,7 +809,7 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
         }
 
         // Interior fill cards (smaller, deeper in the crown, adds density)
-        const interiorCount = rng.int(6, 12);
+        const interiorCount = rng.int(60, 120);
         for (let i = 0; i < interiorCount; i++) {
             const a = rng.range(0, Math.PI * 2);
             const r = rng.range(0, crownR * 0.55);
@@ -820,7 +822,7 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
 
         // Branch‑tip clusters
         for (const tip of branchTips) {
-            const tipCards = rng.int(2, 4);
+            const tipCards = rng.int(20, 40);
             for (let i = 0; i < tipCards; i++) {
                 const cx = tip.x + rng.range(-0.2, 0.2);
                 const cy = tip.y + rng.range(-0.15, 0.15);
@@ -847,9 +849,10 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
     }
 
     leafMesh.instanceMatrix.needsUpdate = true;
-    leafMesh.frustumCulled = false;
-    leafMesh.castShadow = true;
     leafMesh.receiveShadow = true;
+    // Compute bounds so Three.js can frustum-cull this tree's leaves
+    leafMesh.computeBoundingBox();
+    leafMesh.computeBoundingSphere();
     group.add(leafMesh);
 }
 
