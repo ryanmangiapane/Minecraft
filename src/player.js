@@ -14,7 +14,7 @@ const SPRINT_SPEED = 8;
 const CROUCH_SPEED = 1.8;
 const MOUSE_SENSITIVITY = 0.002;
 const PLAYER_HEIGHT = 1.62;
-const PLAYER_CROUCH_HEIGHT = 1.42;
+const PLAYER_CROUCH_HEIGHT = 0.81;
 const PLAYER_WIDTH = 0.3;
 const REACH_DISTANCE = 6;
 const SWIM_SPEED = 3.0;
@@ -59,6 +59,8 @@ export class Player {
         this.velocity = new THREE.Vector3(0, 0, 0);
         this.rotation = { yaw: 0, pitch: 0 };
         this.onGround = false;
+        this._isCrouching = false;
+        this._prevCamY = undefined;
 
         // Input state
         this.keys = { forward: false, backward: false, left: false, right: false, jump: false, sprint: false, crouch: false };
@@ -605,7 +607,8 @@ export class Player {
     }
 
     isCellInsidePlayer(x, y, z) {
-        const playerMin = this.position.clone().sub(new THREE.Vector3(PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_WIDTH));
+        const h = this._isCrouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+        const playerMin = this.position.clone().sub(new THREE.Vector3(PLAYER_WIDTH, h, PLAYER_WIDTH));
         const playerMax = this.position.clone().add(new THREE.Vector3(PLAYER_WIDTH, 0.18, PLAYER_WIDTH));
         return x >= Math.floor(playerMin.x) && x <= Math.floor(playerMax.x) &&
             y >= Math.floor(playerMin.y) && y <= Math.floor(playerMax.y) &&
@@ -651,7 +654,8 @@ export class Player {
 
     collidesForStep(x, y, z) {
         const hw = PLAYER_WIDTH - MICRO_UNIT * 0.5;
-        const ySamples = [y - PLAYER_HEIGHT * 0.45, y - 0.2, y + 0.1];
+        const h = this._isCrouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+        const ySamples = [y - h * 0.45, y - 0.2, y + 0.1];
         const xSamples = [x - hw, x, x + hw];
         const zSamples = [z - hw, z, z + hw];
 
@@ -676,7 +680,8 @@ export class Player {
     tryStepMove(nextX, nextZ, maxStepHeight = STEP_HEIGHT) {
         if (this.inWater) return false;
 
-        const currentFootY = this.position.y - PLAYER_HEIGHT;
+        const h = this._isCrouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+        const currentFootY = this.position.y - h;
         const currentSupport = this.getTallestSupportUnder(this.position.x, this.position.z, currentFootY, 0, GROUND_SNAP_DISTANCE + MICRO_UNIT, 2);
         const nearGround = currentSupport !== null && currentFootY - currentSupport <= GROUND_SNAP_DISTANCE + MICRO_UNIT;
         if (!this.onGround && !nearGround) return false;
@@ -691,7 +696,7 @@ export class Player {
         if (this.collidesForStep(nextX, raisedY, nextZ)) return false;
 
         // After moving forward at the raised height, settle onto the highest support underfoot.
-        const raisedFootY = raisedY - PLAYER_HEIGHT;
+        const raisedFootY = raisedY - h;
         const supportY = this.getTallestSupportUnder(
             nextX,
             nextZ,
@@ -705,7 +710,7 @@ export class Player {
         const stepUp = supportY - footY;
         if (stepUp < -SUPPORT_PROBE_EPSILON || stepUp > maxStepHeight + SUPPORT_PROBE_EPSILON) return false;
 
-        this.position.y = supportY + PLAYER_HEIGHT;
+        this.position.y = supportY + h;
         this.position.x = nextX;
         this.position.z = nextZ;
         this.onGround = true;
@@ -1017,7 +1022,8 @@ export class Player {
     /** Simple AABB collision against world blocks (water = non-solid) */
     collides(x, y, z) {
         const hw = PLAYER_WIDTH;
-        const ySamples = [y - PLAYER_HEIGHT + 0.05, y - PLAYER_HEIGHT * 0.45, y - 0.2, y + 0.1];
+        const h = this._isCrouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+        const ySamples = [y - h + 0.05, y - h * 0.45, y - 0.2, y + 0.1];
         const xSamples = [x - hw, x, x + hw];
         const zSamples = [z - hw, z, z + hw];
 
@@ -1034,10 +1040,10 @@ export class Player {
     /** Check if the player is currently standing on a placed block */
     _isOnPlacedBlock() {
         if (!this.world.placedBlocks) return false;
-        const footY = this.position.y - PLAYER_HEIGHT;
-        const by = Math.floor(footY - 0.05); // block just below feet
+        const height = this._isCrouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+        const footY = this.position.y - height;
+        const by = Math.floor(footY - 0.05);
         const hw = PLAYER_WIDTH;
-        // Check all corners of the player's hitbox
         for (const dx of [-hw, 0, hw]) {
             for (const dz of [-hw, 0, hw]) {
                 const bx = Math.floor(this.position.x + dx);
@@ -1049,27 +1055,68 @@ export class Player {
         return false;
     }
 
-    /** Check if a hypothetical position has a placed block underneath for support */
-    _hasPlacedBlockSupport(x, y, z, height) {
-        if (!this.world.placedBlocks) return true; // no guard possible
-        const footY = y - height;
+    /**
+     * Minecraft-style crouch edge clamp: given a desired (x, z), clamp it so the
+     * player's centre stays within 0.3 blocks of the nearest placed-block edge.
+     * Returns { x, z } — the clamped position (unchanged if support exists).
+     */
+    _crouchClampPosition(desiredX, desiredZ, height) {
+        if (!this.world.placedBlocks) return { x: desiredX, z: desiredZ };
+        const footY = this.position.y - height;
         const by = Math.floor(footY - 0.05);
-        const hw = PLAYER_WIDTH;
-        for (const dx of [-hw, 0, hw]) {
-            for (const dz of [-hw, 0, hw]) {
-                const bx = Math.floor(x + dx);
-                const bz = Math.floor(z + dz);
-                const key = `${bx},${by},${bz}`;
-                if (this.world.placedBlocks.has(key)) return true;
+        const OVERHANG = 0.30; // how far past the block edge you can lean
+
+        // Find the bounding box of all placed blocks under the original position
+        const origBx = Math.floor(this.position.x);
+        const origBz = Math.floor(this.position.z);
+        // Gather all connected placed blocks at foot level (flood-fill from current pos)
+        const supportBlocks = new Set();
+        const queue = [`${origBx},${origBz}`];
+        const visited = new Set(queue);
+        while (queue.length > 0) {
+            const curr = queue.pop();
+            const [cx, cz] = curr.split(',').map(Number);
+            const key = `${cx},${by},${cz}`;
+            if (this.world.placedBlocks.has(key)) {
+                supportBlocks.add(curr);
+                // Check neighbors (only within 2 blocks to limit search)
+                for (const [dx, dz] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+                    const nx = cx + dx, nz = cz + dz;
+                    const nk = `${nx},${nz}`;
+                    if (!visited.has(nk) && Math.abs(nx - origBx) <= 3 && Math.abs(nz - origBz) <= 3) {
+                        visited.add(nk);
+                        queue.push(nk);
+                    }
+                }
             }
         }
-        return false;
+
+        if (supportBlocks.size === 0) return { x: desiredX, z: desiredZ };
+
+        // Build bounding box of support blocks
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (const s of supportBlocks) {
+            const [sx, sz] = s.split(',').map(Number);
+            if (sx < minX) minX = sx;
+            if (sx + 1 > maxX) maxX = sx + 1;
+            if (sz < minZ) minZ = sz;
+            if (sz + 1 > maxZ) maxZ = sz + 1;
+        }
+
+        // Clamp desired position: player centre must stay within OVERHANG of support edge
+        let clampedX = desiredX;
+        let clampedZ = desiredZ;
+        clampedX = Math.max(minX - OVERHANG, Math.min(maxX + OVERHANG, clampedX));
+        clampedZ = Math.max(minZ - OVERHANG, Math.min(maxZ + OVERHANG, clampedZ));
+
+        return { x: clampedX, z: clampedZ };
     }
 
     /** Check if position overlaps water blocks */
     isPositionInWater(x, y, z) {
         const hw = PLAYER_WIDTH;
-        const ySamples = [y - PLAYER_HEIGHT + 0.05, y - PLAYER_HEIGHT * 0.45, y - 0.2, y + 0.1];
+        const h = this._isCrouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+        const ySamples = [y - h + 0.05, y - h * 0.45, y - 0.2, y + 0.1];
         const xSamples = [x - hw, x, x + hw];
         const zSamples = [z - hw, z, z + hw];
 
@@ -1085,7 +1132,8 @@ export class Player {
 
     isPositionInLava(x, y, z) {
         const hw = PLAYER_WIDTH;
-        const ySamples = [y - PLAYER_HEIGHT + 0.05, y - PLAYER_HEIGHT * 0.45, y - 0.2, y + 0.1];
+        const h = this._isCrouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+        const ySamples = [y - h + 0.05, y - h * 0.45, y - 0.2, y + 0.1];
         const xSamples = [x - hw, x, x + hw];
         const zSamples = [z - hw, z, z + hw];
 
@@ -1235,6 +1283,7 @@ export class Player {
 
         // ——— Crouching ———
         const isCrouching = this.keys.crouch && this.onGround && !this.inWater;
+        this._isCrouching = isCrouching;
         const currentHeight = isCrouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
 
         // ——— Movement ———
@@ -1287,14 +1336,15 @@ export class Player {
         const attemptedCombinedMove = Math.abs(this.velocity.x) > 0 || Math.abs(this.velocity.z) > 0;
 
         // ——— Crouch edge guard ———
-        // When crouching on a placed block, prevent walking off the edge
+        // Minecraft-style: when crouching on placed blocks, clamp position to
+        // stay near support — allows leaning over edges and bridging.
         const crouchGuard = isCrouching && this.onGround && this._isOnPlacedBlock();
 
         if (attemptedCombinedMove && !this.collides(newX, this.position.y, newZ)) {
-            if (crouchGuard && !this._hasPlacedBlockSupport(newX, this.position.y, newZ, currentHeight)) {
-                // Block the move — would walk off edge
-                this.velocity.x = 0;
-                this.velocity.z = 0;
+            if (crouchGuard) {
+                const clamped = this._crouchClampPosition(newX, newZ, currentHeight);
+                this.position.x = clamped.x;
+                this.position.z = clamped.z;
             } else {
                 this.position.x = newX;
                 this.position.z = newZ;
@@ -1303,8 +1353,9 @@ export class Player {
             // handled by adaptive stepping over uphill micro terrain
         } else {
             if (!this.collides(newX, this.position.y, this.position.z)) {
-                if (crouchGuard && !this._hasPlacedBlockSupport(newX, this.position.y, this.position.z, currentHeight)) {
-                    this.velocity.x = 0;
+                if (crouchGuard) {
+                    const clamped = this._crouchClampPosition(newX, this.position.z, currentHeight);
+                    this.position.x = clamped.x;
                 } else {
                     this.position.x = newX;
                 }
@@ -1316,8 +1367,9 @@ export class Player {
 
             const slideZ = this.position.z + this.velocity.z * dt;
             if (!this.collides(this.position.x, this.position.y, slideZ)) {
-                if (crouchGuard && !this._hasPlacedBlockSupport(this.position.x, this.position.y, slideZ, currentHeight)) {
-                    this.velocity.z = 0;
+                if (crouchGuard) {
+                    const clamped = this._crouchClampPosition(this.position.x, slideZ, currentHeight);
+                    this.position.z = clamped.z;
                 } else {
                     this.position.z = slideZ;
                 }
@@ -1338,7 +1390,7 @@ export class Player {
         }
 
         if (!this.inWater && this.velocity.y <= 0) {
-            const footY = this.position.y - PLAYER_HEIGHT;
+            const footY = this.position.y - currentHeight;
             const supportY = this.getTallestSupportUnder(
                 this.position.x,
                 this.position.z,
@@ -1349,7 +1401,7 @@ export class Player {
             );
 
             if (supportY !== null) {
-                const desiredY = supportY + PLAYER_HEIGHT;
+                const desiredY = supportY + currentHeight;
                 const footDelta = footY - supportY;
                 if (footDelta >= -SUPPORT_PROBE_EPSILON && footDelta <= GROUND_SNAP_DISTANCE + MICRO_UNIT) {
                     this.position.y = desiredY;
@@ -1398,11 +1450,14 @@ export class Player {
         }
 
         // ——— Camera ———
-        // Smoothly interpolate camera height for crouching
+        // When crouching, eye level is at position.y - (fullHeight - crouchHeight)
         const targetCamY = isCrouching
             ? this.position.y - (PLAYER_HEIGHT - PLAYER_CROUCH_HEIGHT)
             : this.position.y;
-        this.camera.position.set(this.position.x, targetCamY, this.position.z);
+        // Smooth the camera transition
+        if (this._prevCamY === undefined) this._prevCamY = targetCamY;
+        this._prevCamY += (targetCamY - this._prevCamY) * Math.min(1, dt * 12);
+        this.camera.position.set(this.position.x, this._prevCamY, this.position.z);
         const euler = new THREE.Euler(this.rotation.pitch, this.rotation.yaw, 0, 'YXZ');
         this.camera.quaternion.setFromEuler(euler);
 
