@@ -115,8 +115,11 @@ export class World {
     }
 
     isSolidAtPosition(x, y, z) {
-        // Nature terrain collision: point is solid if below surface or hitting a tree/rock
+        // Check player-placed blocks first
         if (this.natureRenderer && this.dimension === 'overworld') {
+            const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
+            const key = this._blockKey(bx, by, bz);
+            if (this.placedBlocks.has(key)) return true;
             return this.natureRenderer.isSolidAtPosition(x, y, z);
         }
         return isSolid(this.getMaterialAtPosition(x, y, z));

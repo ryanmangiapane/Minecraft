@@ -11,8 +11,10 @@ const GRAVITY = 28;
 const JUMP_VELOCITY = 9;
 const MOVE_SPEED = 5.5;
 const SPRINT_SPEED = 8;
+const CROUCH_SPEED = 1.8;
 const MOUSE_SENSITIVITY = 0.002;
 const PLAYER_HEIGHT = 1.62;
+const PLAYER_CROUCH_HEIGHT = 1.42;
 const PLAYER_WIDTH = 0.3;
 const REACH_DISTANCE = 6;
 const SWIM_SPEED = 3.0;
@@ -59,7 +61,7 @@ export class Player {
         this.onGround = false;
 
         // Input state
-        this.keys = { forward: false, backward: false, left: false, right: false, jump: false, sprint: false };
+        this.keys = { forward: false, backward: false, left: false, right: false, jump: false, sprint: false, crouch: false };
         this.locked = false;
 
         // Block interaction
@@ -137,6 +139,11 @@ export class Player {
         document.addEventListener('keydown', (e) => {
             if (this.dead) return;
 
+            // Prevent browser shortcuts when pointer is locked (Ctrl+W, etc.)
+            if (this.locked && (e.code === 'ControlLeft' || e.code === 'ControlRight')) {
+                e.preventDefault();
+            }
+
             if (this.inventoryOpen) {
                 if (e.code === 'KeyE' || e.code === 'Escape') {
                     e.preventDefault();
@@ -151,7 +158,8 @@ export class Player {
                 case 'KeyA': this.keys.left = true; break;
                 case 'KeyD': this.keys.right = true; break;
                 case 'Space': this.keys.jump = true; break;
-                case 'ShiftLeft': this.keys.sprint = true; break;
+                case 'ShiftLeft': case 'ShiftRight': this.keys.crouch = true; break;
+                case 'ControlLeft': case 'ControlRight': this.keys.sprint = true; break;
                 case 'KeyE':
                     if (this.locked && this.onToggleInventory) {
                         this.onToggleInventory(true);
@@ -176,7 +184,8 @@ export class Player {
                 case 'KeyA': this.keys.left = false; break;
                 case 'KeyD': this.keys.right = false; break;
                 case 'Space': this.keys.jump = false; break;
-                case 'ShiftLeft': this.keys.sprint = false; break;
+                case 'ShiftLeft': case 'ShiftRight': this.keys.crouch = false; break;
+                case 'ControlLeft': case 'ControlRight': this.keys.sprint = false; break;
             }
         });
 
@@ -292,7 +301,7 @@ export class Player {
 
     die() {
         this.dead = true;
-        this.keys = { forward: false, backward: false, left: false, right: false, jump: false, sprint: false };
+        this.keys = { forward: false, backward: false, left: false, right: false, jump: false, sprint: false, crouch: false };
         this.velocity.set(0, 0, 0);
         this.highlightBox.visible = false;
         if (this.onDeath) this.onDeath();
@@ -737,9 +746,19 @@ export class Player {
 
             let nx, ny, nz;
             if (fromNatureTerrain) {
-                // Nature terrain hit — the block is inside smooth terrain,
-                // so force the placement normal to point upward (place on top)
-                nx = 0; ny = 1; nz = 0;
+                // Nature terrain hit — place the block AT the surface level
+                // (partially embedded in the terrain, matching the highlight outline)
+                const surfaceH = this.world.natureRenderer
+                    ? this.world.natureRenderer.getHeightAt(pos.x, pos.z)
+                    : pos.y;
+                const surfaceBy = Math.floor(surfaceH);
+
+                return {
+                    x: bx, y: surfaceBy, z: bz,
+                    nx: 0, ny: 0, nz: 0,
+                    block,
+                    natureHit: true
+                };
             } else {
                 const prev = new THREE.Vector3().copy(this.camera.position).addScaledVector(dir, t - step);
                 const pbx = Math.floor(prev.x);
@@ -981,7 +1000,14 @@ export class Player {
 
         if (this.isCellInsidePlayer(px, py, pz)) return;
 
-        if (!this.isReplaceableAt(px, py, pz)) return;
+        // For nature terrain targets, skip isReplaceableAt (smooth terrain has no real blocks)
+        // Just check there's no placed block already at this position
+        if (placementTarget.natureHit) {
+            const existingBlock = this.world.getBlock(px, py, pz);
+            if (existingBlock !== BlockType.AIR) return;
+        } else {
+            if (!this.isReplaceableAt(px, py, pz)) return;
+        }
 
         this.world.setBlock(px, py, pz, held.id);
         this.inventory.useHeldItem();
@@ -1000,6 +1026,41 @@ export class Player {
                 for (const sz of zSamples) {
                     if (this.world.isSolidAtPosition(sx, sy, sz)) return true;
                 }
+            }
+        }
+        return false;
+    }
+
+    /** Check if the player is currently standing on a placed block */
+    _isOnPlacedBlock() {
+        if (!this.world.placedBlocks) return false;
+        const footY = this.position.y - PLAYER_HEIGHT;
+        const by = Math.floor(footY - 0.05); // block just below feet
+        const hw = PLAYER_WIDTH;
+        // Check all corners of the player's hitbox
+        for (const dx of [-hw, 0, hw]) {
+            for (const dz of [-hw, 0, hw]) {
+                const bx = Math.floor(this.position.x + dx);
+                const bz = Math.floor(this.position.z + dz);
+                const key = `${bx},${by},${bz}`;
+                if (this.world.placedBlocks.has(key)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Check if a hypothetical position has a placed block underneath for support */
+    _hasPlacedBlockSupport(x, y, z, height) {
+        if (!this.world.placedBlocks) return true; // no guard possible
+        const footY = y - height;
+        const by = Math.floor(footY - 0.05);
+        const hw = PLAYER_WIDTH;
+        for (const dx of [-hw, 0, hw]) {
+            for (const dz of [-hw, 0, hw]) {
+                const bx = Math.floor(x + dx);
+                const bz = Math.floor(z + dz);
+                const key = `${bx},${by},${bz}`;
+                if (this.world.placedBlocks.has(key)) return true;
             }
         }
         return false;
@@ -1172,10 +1233,17 @@ export class Player {
             this.burnTickTimer = 0;
         }
 
+        // ——— Crouching ———
+        const isCrouching = this.keys.crouch && this.onGround && !this.inWater;
+        const currentHeight = isCrouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+
         // ——— Movement ———
-        // Can't sprint if hunger <= 6
-        const canSprint = this.hunger > 6;
-        const baseSpeed = (this.keys.sprint && canSprint) ? SPRINT_SPEED : MOVE_SPEED;
+        // Can't sprint if hunger <= 6 or crouching
+        const canSprint = this.hunger > 6 && !isCrouching;
+        let baseSpeed;
+        if (isCrouching) baseSpeed = CROUCH_SPEED;
+        else if (this.keys.sprint && canSprint) baseSpeed = SPRINT_SPEED;
+        else baseSpeed = MOVE_SPEED;
         const speed = this.inWater ? SWIM_SPEED : baseSpeed;
         const forward = new THREE.Vector3(-Math.sin(this.rotation.yaw), 0, -Math.cos(this.rotation.yaw));
         const right = new THREE.Vector3(Math.cos(this.rotation.yaw), 0, -Math.sin(this.rotation.yaw));
@@ -1218,14 +1286,28 @@ export class Player {
         const newZ = this.position.z + this.velocity.z * dt;
         const attemptedCombinedMove = Math.abs(this.velocity.x) > 0 || Math.abs(this.velocity.z) > 0;
 
+        // ——— Crouch edge guard ———
+        // When crouching on a placed block, prevent walking off the edge
+        const crouchGuard = isCrouching && this.onGround && this._isOnPlacedBlock();
+
         if (attemptedCombinedMove && !this.collides(newX, this.position.y, newZ)) {
-            this.position.x = newX;
-            this.position.z = newZ;
+            if (crouchGuard && !this._hasPlacedBlockSupport(newX, this.position.y, newZ, currentHeight)) {
+                // Block the move — would walk off edge
+                this.velocity.x = 0;
+                this.velocity.z = 0;
+            } else {
+                this.position.x = newX;
+                this.position.z = newZ;
+            }
         } else if (attemptedCombinedMove && this.tryStepMove(newX, newZ, adaptiveStepHeight)) {
             // handled by adaptive stepping over uphill micro terrain
         } else {
             if (!this.collides(newX, this.position.y, this.position.z)) {
-                this.position.x = newX;
+                if (crouchGuard && !this._hasPlacedBlockSupport(newX, this.position.y, this.position.z, currentHeight)) {
+                    this.velocity.x = 0;
+                } else {
+                    this.position.x = newX;
+                }
             } else if (this.tryStepMove(newX, this.position.z, adaptiveStepHeight)) {
                 // handled by axis-aligned step
             } else {
@@ -1234,7 +1316,11 @@ export class Player {
 
             const slideZ = this.position.z + this.velocity.z * dt;
             if (!this.collides(this.position.x, this.position.y, slideZ)) {
-                this.position.z = slideZ;
+                if (crouchGuard && !this._hasPlacedBlockSupport(this.position.x, this.position.y, slideZ, currentHeight)) {
+                    this.velocity.z = 0;
+                } else {
+                    this.position.z = slideZ;
+                }
             } else if (this.tryStepMove(this.position.x, slideZ, adaptiveStepHeight)) {
                 // handled by axis-aligned step
             } else {
@@ -1312,7 +1398,11 @@ export class Player {
         }
 
         // ——— Camera ———
-        this.camera.position.copy(this.position);
+        // Smoothly interpolate camera height for crouching
+        const targetCamY = isCrouching
+            ? this.position.y - (PLAYER_HEIGHT - PLAYER_CROUCH_HEIGHT)
+            : this.position.y;
+        this.camera.position.set(this.position.x, targetCamY, this.position.z);
         const euler = new THREE.Euler(this.rotation.pitch, this.rotation.yaw, 0, 'YXZ');
         this.camera.quaternion.setFromEuler(euler);
 

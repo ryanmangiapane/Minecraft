@@ -200,16 +200,34 @@ class PlacedBlockManager {
         this.scene = scene;
         this.blocks = new Map(); // "x,y,z" → THREE.Mesh
         this._boxGeo = new THREE.BoxGeometry(1, 1, 1);
+        this._matCache = new Map();
     }
 
     _key(x, y, z) { return `${x},${y},${z}`; }
+
+    _getMats(blockType) {
+        if (this._matCache.has(blockType)) return this._matCache.get(blockType);
+        const data = BlockData[blockType];
+        if (!data) return null;
+        // Simple per-face coloured materials — guaranteed to render
+        const mats = [
+            new THREE.MeshLambertMaterial({ color: data.side }),   // +X
+            new THREE.MeshLambertMaterial({ color: data.side }),   // -X
+            new THREE.MeshLambertMaterial({ color: data.top }),    // +Y
+            new THREE.MeshLambertMaterial({ color: data.bottom }), // -Y
+            new THREE.MeshLambertMaterial({ color: data.side }),   // +Z
+            new THREE.MeshLambertMaterial({ color: data.side }),   // -Z
+        ];
+        this._matCache.set(blockType, mats);
+        return mats;
+    }
 
     add(x, y, z, blockType) {
         const key = this._key(x, y, z);
         // Remove existing if any
         this.remove(x, y, z);
 
-        const mats = getBlockMaterials(blockType);
+        const mats = this._getMats(blockType);
         if (!mats) return; // unknown block type
 
         const mesh = new THREE.Mesh(this._boxGeo, mats);

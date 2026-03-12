@@ -364,7 +364,7 @@ export class NatureRenderer {
 
             // ── Grass LOD updates (check a few chunks per frame) ──
             this._grassLodTimer += dt;
-            if (this._grassLodTimer > 0.5) {
+            if (this._grassLodTimer > 0.25) {
                 this._grassLodTimer = 0;
                 this._updateGrassLods();
             }
@@ -379,17 +379,26 @@ export class NatureRenderer {
 
     // ─── Grass LOD updates ───────────────────────────────────────────
     _updateGrassLods() {
-        const MAX_REBUILDS = 2; // max grass rebuilds per LOD check
+        const MAX_REBUILDS = 6; // max grass rebuilds per LOD check
         let rebuilds = 0;
 
+        // Collect chunks needing LOD change, sorted by distance (nearest first)
+        const pending = [];
         for (const [key, cd] of this.chunks) {
-            if (rebuilds >= MAX_REBUILDS) break;
             if (!cd.built || !cd.terrain) continue;
-
             const desiredLod = this._grassLodForChunk(cd.cx, cd.cz);
             if (desiredLod === cd.grassLod) continue;
+            const wcx = cd.cx * NATURE_CHUNK_SIZE + NATURE_CHUNK_SIZE / 2;
+            const wcz = cd.cz * NATURE_CHUNK_SIZE + NATURE_CHUNK_SIZE / 2;
+            const dist = (wcx - this._playerX) ** 2 + (wcz - this._playerZ) ** 2;
+            // Prioritize upgrades (lower LOD) over downgrades
+            const priority = desiredLod < cd.grassLod ? dist * 0.5 : dist;
+            pending.push({ cd, desiredLod, priority });
+        }
+        pending.sort((a, b) => a.priority - b.priority);
 
-            // Rebuild grass at new LOD
+        for (const { cd, desiredLod } of pending) {
+            if (rebuilds >= MAX_REBUILDS) break;
             this._rebuildChunkGrass(cd, desiredLod);
             rebuilds++;
         }
