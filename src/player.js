@@ -1042,74 +1042,42 @@ export class Player {
         if (!this.world.placedBlocks) return false;
         const height = this._isCrouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
         const footY = this.position.y - height;
-        const by = Math.floor(footY - 0.05);
         const hw = PLAYER_WIDTH;
-        for (const dx of [-hw, 0, hw]) {
-            for (const dz of [-hw, 0, hw]) {
-                const bx = Math.floor(this.position.x + dx);
-                const bz = Math.floor(this.position.z + dz);
-                const key = `${bx},${by},${bz}`;
-                if (this.world.placedBlocks.has(key)) return true;
+        // Check a range of Y levels below feet (placed blocks are at integer Y)
+        for (let yOff = 0; yOff <= 1; yOff++) {
+            const by = Math.floor(footY - 0.05) - yOff;
+            for (const dx of [-hw, 0, hw]) {
+                for (const dz of [-hw, 0, hw]) {
+                    const bx = Math.floor(this.position.x + dx);
+                    const bz = Math.floor(this.position.z + dz);
+                    const key = `${bx},${by},${bz}`;
+                    if (this.world.placedBlocks.has(key)) return true;
+                }
             }
         }
         return false;
     }
 
     /**
-     * Minecraft-style crouch edge clamp: given a desired (x, z), clamp it so the
-     * player's centre stays within 0.3 blocks of the nearest placed-block edge.
-     * Returns { x, z } — the clamped position (unchanged if support exists).
+     * Check if position (x, z) has a placed block underneath ANY corner of
+     * the player hitbox. This is used by the crouch edge guard.
      */
-    _crouchClampPosition(desiredX, desiredZ, height) {
-        if (!this.world.placedBlocks) return { x: desiredX, z: desiredZ };
+    _hasPlacedBlockBelow(x, z, height) {
+        if (!this.world.placedBlocks) return false;
         const footY = this.position.y - height;
-        const by = Math.floor(footY - 0.05);
-        const OVERHANG = 0.30; // how far past the block edge you can lean
-
-        // Find the bounding box of all placed blocks under the original position
-        const origBx = Math.floor(this.position.x);
-        const origBz = Math.floor(this.position.z);
-        // Gather all connected placed blocks at foot level (flood-fill from current pos)
-        const supportBlocks = new Set();
-        const queue = [`${origBx},${origBz}`];
-        const visited = new Set(queue);
-        while (queue.length > 0) {
-            const curr = queue.pop();
-            const [cx, cz] = curr.split(',').map(Number);
-            const key = `${cx},${by},${cz}`;
-            if (this.world.placedBlocks.has(key)) {
-                supportBlocks.add(curr);
-                // Check neighbors (only within 2 blocks to limit search)
-                for (const [dx, dz] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-                    const nx = cx + dx, nz = cz + dz;
-                    const nk = `${nx},${nz}`;
-                    if (!visited.has(nk) && Math.abs(nx - origBx) <= 3 && Math.abs(nz - origBz) <= 3) {
-                        visited.add(nk);
-                        queue.push(nk);
-                    }
+        const hw = PLAYER_WIDTH;
+        for (let yOff = 0; yOff <= 1; yOff++) {
+            const by = Math.floor(footY - 0.05) - yOff;
+            for (const dx of [-hw, 0, hw]) {
+                for (const dz of [-hw, 0, hw]) {
+                    const bx = Math.floor(x + dx);
+                    const bz = Math.floor(z + dz);
+                    const key = `${bx},${by},${bz}`;
+                    if (this.world.placedBlocks.has(key)) return true;
                 }
             }
         }
-
-        if (supportBlocks.size === 0) return { x: desiredX, z: desiredZ };
-
-        // Build bounding box of support blocks
-        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-        for (const s of supportBlocks) {
-            const [sx, sz] = s.split(',').map(Number);
-            if (sx < minX) minX = sx;
-            if (sx + 1 > maxX) maxX = sx + 1;
-            if (sz < minZ) minZ = sz;
-            if (sz + 1 > maxZ) maxZ = sz + 1;
-        }
-
-        // Clamp desired position: player centre must stay within OVERHANG of support edge
-        let clampedX = desiredX;
-        let clampedZ = desiredZ;
-        clampedX = Math.max(minX - OVERHANG, Math.min(maxX + OVERHANG, clampedX));
-        clampedZ = Math.max(minZ - OVERHANG, Math.min(maxZ + OVERHANG, clampedZ));
-
-        return { x: clampedX, z: clampedZ };
+        return false;
     }
 
     /** Check if position overlaps water blocks */
@@ -1353,15 +1321,19 @@ export class Player {
         const attemptedCombinedMove = Math.abs(this.velocity.x) > 0 || Math.abs(this.velocity.z) > 0;
 
         // ——— Crouch edge guard ———
-        // Minecraft-style: when crouching on placed blocks, clamp position to
-        // stay near support — allows leaning over edges and bridging.
+        // Minecraft-style: when crouching on placed blocks, don't let the player
+        // move to a position that has no placed block under any hitbox corner.
         const crouchGuard = isCrouching && this.onGround && this._isOnPlacedBlock();
 
         if (attemptedCombinedMove && !this.collides(newX, this.position.y, newZ)) {
-            if (crouchGuard) {
-                const clamped = this._crouchClampPosition(newX, newZ, currentHeight);
-                this.position.x = clamped.x;
-                this.position.z = clamped.z;
+            if (crouchGuard && !this._hasPlacedBlockBelow(newX, newZ, currentHeight)) {
+                // Try axis-separated: maybe one axis is OK
+                const xOk = this._hasPlacedBlockBelow(newX, this.position.z, currentHeight);
+                const zOk = this._hasPlacedBlockBelow(this.position.x, newZ, currentHeight);
+                if (xOk) this.position.x = newX;
+                if (zOk) this.position.z = newZ;
+                if (!xOk) this.velocity.x = 0;
+                if (!zOk) this.velocity.z = 0;
             } else {
                 this.position.x = newX;
                 this.position.z = newZ;
@@ -1370,9 +1342,8 @@ export class Player {
             // handled by adaptive stepping over uphill micro terrain
         } else {
             if (!this.collides(newX, this.position.y, this.position.z)) {
-                if (crouchGuard) {
-                    const clamped = this._crouchClampPosition(newX, this.position.z, currentHeight);
-                    this.position.x = clamped.x;
+                if (crouchGuard && !this._hasPlacedBlockBelow(newX, this.position.z, currentHeight)) {
+                    this.velocity.x = 0;
                 } else {
                     this.position.x = newX;
                 }
@@ -1384,9 +1355,8 @@ export class Player {
 
             const slideZ = this.position.z + this.velocity.z * dt;
             if (!this.collides(this.position.x, this.position.y, slideZ)) {
-                if (crouchGuard) {
-                    const clamped = this._crouchClampPosition(this.position.x, slideZ, currentHeight);
-                    this.position.z = clamped.z;
+                if (crouchGuard && !this._hasPlacedBlockBelow(this.position.x, slideZ, currentHeight)) {
+                    this.velocity.z = 0;
                 } else {
                     this.position.z = slideZ;
                 }
@@ -1399,8 +1369,15 @@ export class Player {
 
         const newY = this.position.y + this.velocity.y * dt;
         if (!this.collides(this.position.x, newY, this.position.z)) {
-            this.position.y = newY;
-            this.onGround = false;
+            // When crouch-guarding, don't fall off placed blocks
+            if (crouchGuard && this.velocity.y < 0 && !this._hasPlacedBlockBelow(this.position.x, this.position.z, currentHeight - (this.position.y - newY))) {
+                // Would drop past placed block support — stay put
+                this.velocity.y = 0;
+                this.onGround = true;
+            } else {
+                this.position.y = newY;
+                this.onGround = false;
+            }
         } else {
             if (this.velocity.y < 0) this.onGround = true;
             this.velocity.y = 0;
