@@ -41,6 +41,8 @@ export class World {
 
         // Nature renderer reference (set from main.js if active)
         this.natureRenderer = null;
+        // Player-placed blocks overlay (used when nature renderer is active)
+        this.placedBlocks = new Map(); // "x,y,z" → blockType
 
         this.waterFlowTimer = 0;
         this.lavaFlowTimer = 0;
@@ -64,7 +66,14 @@ export class World {
         return this.getActiveChunks().get(this.chunkKey(cx, cz));
     }
 
+    _blockKey(x, y, z) { return `${x},${y},${z}`; }
+
     getBlock(wx, wy, wz) {
+        // When nature renderer is active, only return player-placed blocks
+        if (this.natureRenderer && this.dimension === 'overworld') {
+            const key = this._blockKey(wx, wy, wz);
+            return this.placedBlocks.get(key) || BlockType.AIR;
+        }
         const cx = Math.floor(wx / CHUNK_SIZE);
         const cz = Math.floor(wz / CHUNK_SIZE);
         const chunk = this.getChunk(cx, cz);
@@ -139,6 +148,16 @@ export class World {
     }
 
     setBlock(wx, wy, wz, type) {
+        // When nature renderer is active, store in overlay map
+        if (this.natureRenderer && this.dimension === 'overworld') {
+            const key = this._blockKey(wx, wy, wz);
+            if (type === BlockType.AIR) {
+                this.placedBlocks.delete(key);
+            } else {
+                this.placedBlocks.set(key, type);
+            }
+            return;
+        }
         const cx = Math.floor(wx / CHUNK_SIZE);
         const cz = Math.floor(wz / CHUNK_SIZE);
         const chunk = this.getChunk(cx, cz);

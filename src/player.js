@@ -496,6 +496,15 @@ export class Player {
             return;
         }
 
+        // Don't allow mining nature terrain ground — only real (placed) blocks
+        const placedBlock = this.world.getBlock(target.x, target.y, target.z);
+        if (placedBlock === BlockType.AIR) {
+            this.mineProgress = 0;
+            this.mineTarget = null;
+            this.mineBreakOverlay.visible = false;
+            return;
+        }
+
         // If we're looking at a different block, reset progress
         if (!this.mineTarget ||
             this.mineTarget.x !== target.x ||
@@ -712,7 +721,14 @@ export class Player {
             const by = Math.floor(pos.y);
             const bz = Math.floor(pos.z);
 
-            const block = this.world.getBlock(bx, by, bz);
+            // Check structural / placed blocks
+            let block = this.world.getBlock(bx, by, bz);
+
+            // Also check nature terrain surface (returns STONE below surface)
+            if (block === BlockType.AIR) {
+                block = this.world.getMaterialAtPosition(pos.x, pos.y, pos.z, targetFluids);
+            }
+
             if (block === BlockType.AIR) continue;
             const isFluid = (block === BlockType.WATER || block === BlockType.LAVA);
             if (isFluid && !targetFluids) continue;
@@ -1287,7 +1303,7 @@ export class Player {
         const euler = new THREE.Euler(this.rotation.pitch, this.rotation.yaw, 0, 'YXZ');
         this.camera.quaternion.setFromEuler(euler);
 
-        const target = this.getTargetVoxel() || this.getTargetBlock();
+        const target = this.getTargetBlock() || this.getTargetVoxel();
         if (target) {
             if (target.micro) {
                 const size = MICRO_UNIT * 1.05;

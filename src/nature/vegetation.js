@@ -133,9 +133,10 @@ function getGrassMaterial(color) {
  * @param {Function} getHeight  - (wx, wz) => y
  * @param {Function} getBiomeAt - (wx, wz) => biomeId
  * @param {number} seed
+ * @param {number} [lod=0]  - 0=near full density, 1=medium, 2=far sparse
  * @returns {THREE.InstancedMesh | null}
  */
-export function buildGrass(cx, cz, getHeight, getBiomeAt, seed) {
+export function buildGrass(cx, cz, getHeight, getBiomeAt, seed, lod = 0) {
     const rng = new SeededRandom(seed ^ (cx * 73856093) ^ (cz * 19349663));
     const worldX = cx * NATURE_CHUNK_SIZE;
     const worldZ = cz * NATURE_CHUNK_SIZE;
@@ -143,10 +144,16 @@ export function buildGrass(cx, cz, getHeight, getBiomeAt, seed) {
     // Clumping noise — creates natural patches of dense / sparse grass
     const clumpNoise = new SimplexNoise(seed + 999);
 
+    // LOD-based density settings
+    const LOD_SETTINGS = [
+        { spacing: 0.050, maxCount: 40000 },  // LOD 0: near  — full density
+        { spacing: 0.13,  maxCount: 12000 },  // LOD 1: medium — ~1/7 density
+        { spacing: 0.30,  maxCount: 4000  },   // LOD 2: far   — ~1/36 density
+    ];
+    const { spacing, maxCount: MAX_GRASS_PER_CHUNK } = LOD_SETTINGS[Math.min(lod, 2)];
+
     // Collect per‑instance data
     const instances = [];
-    const MAX_GRASS_PER_CHUNK = 40000;  // GPU budget cap
-    const spacing = 0.050;  // ultra-dense grid → ~100 000 candidates/chunk
 
     for (let lx = 0; lx < NATURE_CHUNK_SIZE; lx += spacing) {
         if (instances.length >= MAX_GRASS_PER_CHUNK) break;

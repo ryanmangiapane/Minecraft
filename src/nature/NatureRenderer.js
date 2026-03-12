@@ -30,6 +30,9 @@ class NatureChunkData {
         // Collision data — arrays of {x, z, y, radius, height}
         this.treeColliders = [];
         this.rockColliders = [];
+        // Grass LOD tracking
+        this.grassMesh = null;   // reference to the grass InstancedMesh
+        this.grassLod = -1;      // current LOD level (0=near, 1=mid, 2=far)
     }
 
     disposeFrom(scene) {
@@ -95,10 +98,25 @@ export class NatureRenderer {
 
         // Render distance
         this.renderDistance = NATURE_RENDER_DISTANCE;
+
+        // Player position for LOD calculations
+        this._playerX = 0;
+        this._playerZ = 0;
+        this._grassLodTimer = 0;  // throttle LOD checks
     }
 
     // ─── Chunk key ─────────────────────────────────────────────────────
     _key(cx, cz) { return `${cx},${cz}`; }
+
+    // ─── Grass LOD level for a chunk based on distance to player ──────
+    _grassLodForChunk(cx, cz) {
+        const wcx = cx * NATURE_CHUNK_SIZE + NATURE_CHUNK_SIZE / 2;
+        const wcz = cz * NATURE_CHUNK_SIZE + NATURE_CHUNK_SIZE / 2;
+        const dist = Math.sqrt((wcx - this._playerX) ** 2 + (wcz - this._playerZ) ** 2);
+        if (dist < NATURE_CHUNK_SIZE * 2.5) return 0;  // near: full density
+        if (dist < NATURE_CHUNK_SIZE * 4.5) return 1;  // medium
+        return 2;                                        // far: sparse
+    }
 
     // ─── Get height at any world position (bilinear on loaded chunks) ──
     getHeightAt(wx, wz) {
@@ -209,10 +227,13 @@ export class NatureRenderer {
         }
 
         // ── Grass ──
-        const grass = buildGrass(cx, cz, getH, getBiome, this.seed);
+        const grassLod = this._grassLodForChunk(cx, cz);
+        const grass = buildGrass(cx, cz, getH, getBiome, this.seed, grassLod);
         if (grass) {
             this.scene.add(grass);
             cd.meshes.push(grass);
+            cd.grassMesh = grass;
+            cd.grassLod = grassLod;
         }
 
         // ── Flowers ──
@@ -286,6 +307,8 @@ export class NatureRenderer {
     // ─── Frame update — build queued chunks & manage render distance ───
     update(playerX, playerZ, dt) {
         this._elapsedTime += dt;
+        this._playerX = playerX;
+        this._playerZ = playerZ;
 
         // Process load queue
         let builds = 0;
@@ -338,11 +361,62 @@ export class NatureRenderer {
                     this._unloadChunk(key);
                 }
             }
+
+            // ── Grass LOD updates (check a few chunks per frame) ──
+            this._grassLodTimer += dt;
+            if (this._grassLodTimer > 0.5) {
+                this._grassLodTimer = 0;
+                this._updateGrassLods();
+            }
         }
 
         // Animate water & grass
         animateWater(this._elapsedTime);
         animateGrass(this._elapsedTime);
+    }
+
+    // ─── Collision helpers ─────────────────────────────────────────────
+
+    // ─── Grass LOD updates ───────────────────────────────────────────
+    _updateGrassLods() {
+        const MAX_REBUILDS = 2; // max grass rebuilds per LOD check
+        let rebuilds = 0;
+
+        for (const [key, cd] of this.chunks) {
+            if (rebuilds >= MAX_REBUILDS) break;
+            if (!cd.built || !cd.terrain) continue;
+
+            const desiredLod = this._grassLodForChunk(cd.cx, cd.cz);
+            if (desiredLod === cd.grassLod) continue;
+
+            // Rebuild grass at new LOD
+            this._rebuildChunkGrass(cd, desiredLod);
+            rebuilds++;
+        }
+    }
+
+    _rebuildChunkGrass(cd, newLod) {
+        // Remove old grass mesh
+        if (cd.grassMesh) {
+            this.scene.remove(cd.grassMesh);
+            const idx = cd.meshes.indexOf(cd.grassMesh);
+            if (idx !== -1) cd.meshes.splice(idx, 1);
+            cd.grassMesh = null;
+        }
+
+        const getH = (wx, wz) => cd.terrain.sampleHeight(wx, wz);
+        const getBiome = (wx, wz) => {
+            const h = cd.terrain.sampleHeight(wx, wz);
+            return this.biomeMap.getBiome(wx, wz, h);
+        };
+
+        const grass = buildGrass(cd.cx, cd.cz, getH, getBiome, this.seed, newLod);
+        if (grass) {
+            this.scene.add(grass);
+            cd.meshes.push(grass);
+            cd.grassMesh = grass;
+        }
+        cd.grassLod = newLod;
     }
 
     // ─── Collision helpers ─────────────────────────────────────────────
