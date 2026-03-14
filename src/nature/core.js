@@ -105,5 +105,5 @@ export class WorldObject {
 export const NATURE_CHUNK_SIZE = 16;       // same as Minecraft chunk
 export const TERRAIN_RESOLUTION = 48;      // vertices per side of terrain mesh
 export const SEA_LEVEL = 38;               // matches existing world
-export const NATURE_RENDER_DISTANCE = 6;   // chunks in each direction
+export const NATURE_RENDER_DISTANCE = 5;   // chunks in each direction
 

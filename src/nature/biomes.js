@@ -30,6 +30,8 @@ export const BiomeType = {
     TUNDRA:              'tundra',
     ALPINE:              'alpine',
     SNOWY_PEAKS:         'snowy_peaks',
+    DESERT:              'desert',
+    MOUNTAIN:            'mountain',
     BEACH:               'beach',
     WETLAND:             'wetland',
     REDWOOD_FOREST:      'redwood_forest',
@@ -104,6 +106,38 @@ export const BiomeData = {
         flowerDensity: 0.005,
         rockDensity: 0.12,
         flowers: ['desert_lily'],
+    },
+    [BiomeType.DESERT]: {
+        name: 'Desert',
+        groundColors: [0xdcc07a, 0xc8aa60, 0xe8d090],
+        soilColor: 0xc0a058,
+        roughness: 0.2,
+        terrainAmplitude: 12,
+        baseHeight: 42,
+        treeSpecies: ['cactus', 'joshua_tree'],
+        treeDensity: 0.015,
+        bushDensity: 0.01,
+        grassDensity: 0.01,
+        grassHeight: [0.03, 0.1],
+        flowerDensity: 0.003,
+        rockDensity: 0.06,
+        flowers: ['desert_lily'],
+    },
+    [BiomeType.MOUNTAIN]: {
+        name: 'Mountain',
+        groundColors: [0x7a7a6a, 0x8a8a78, 0x6a6a5a],
+        soilColor: 0x6a6058,
+        roughness: 0.9,
+        terrainAmplitude: 35,
+        baseHeight: 55,
+        treeSpecies: ['pine', 'spruce'],
+        treeDensity: 0.08,
+        bushDensity: 0.05,
+        grassDensity: 0.25,
+        grassHeight: [0.04, 0.12],
+        flowerDensity: 0.02,
+        rockDensity: 0.45,
+        flowers: ['alpine_flower', 'edelweiss'],
     },
     [BiomeType.TEMPERATE_FOREST]: {
         name: 'Temperate Forest',
@@ -306,6 +340,36 @@ export class BiomeMap {
         this.moistNoise   = new SimplexNoise(seed + 51);
         this.variNoise    = new SimplexNoise(seed + 52);
         this.beachNoise   = new SimplexNoise(seed + 53);
+        this.mountainNoise = new SimplexNoise(seed + 54);
+        this.duneNoise    = new SimplexNoise(seed + 55);
+    }
+
+    /**
+     * Mountain influence at a world position. Returns 0 (flat) → 1 (mountain peak).
+     * Creates long ridge-like mountain ranges.
+     */
+    getMountainness(wx, wz) {
+        // Large-scale mountain range placement
+        const range = fbm(this.mountainNoise, wx * 0.0003, wz * 0.0003, 4, 2.2, 0.45);
+        // Ridge pattern — absolute value creates sharp ridges
+        const ridge = 1.0 - Math.abs(this.mountainNoise.noise2D(wx * 0.0008 + 300, wz * 0.0008 + 300));
+        const combined = (range + 1) * 0.5 * 0.4 + ridge * 0.6;
+        // Sharpen: only values above a threshold become mountainous
+        const t = Math.max(0, (combined - 0.55) / 0.45);
+        return Math.min(1, t * t); // ease-in for natural slopes
+    }
+
+    /**
+     * Dune strength for desert terrain. Higher in hot+dry areas.
+     */
+    getDuneStrength(wx, wz) {
+        const temp = this.getTemperature(wx, wz);
+        const moist = this.getMoisture(wx, wz);
+        if (temp < 0.6 || moist > 0.25) return 0;
+        // Stronger in hotter, drier areas
+        const heat = Math.max(0, (temp - 0.6) / 0.4);
+        const dry  = Math.max(0, (0.25 - moist) / 0.25);
+        return heat * dry;
     }
 
     /**
@@ -335,9 +399,16 @@ export class BiomeMap {
         const temp = this.getTemperature(wx, wz);
         const moist = this.getMoisture(wx, wz);
 
-        // Elevation overrides
+        // Mountain influence
+        const mtn = this.getMountainness(wx, wz);
+
+        // Elevation overrides — thresholds shift up in mountain regions
+        if (elevation > 72) return BiomeType.SNOWY_PEAKS;
+        if (elevation > 64) return BiomeType.ALPINE;
+        if (elevation > 52 && mtn > 0.2) return BiomeType.MOUNTAIN;
+        // Legacy high-elevation fallbacks for non-mountain terrain
         if (elevation > 60) return BiomeType.SNOWY_PEAKS;
-        if (elevation > 52) return BiomeType.ALPINE;
+        if (elevation > 54) return BiomeType.ALPINE;
 
         // Beach detection near sea level
         if (elevation < 40.5 && elevation > 37) {
@@ -349,6 +420,10 @@ export class BiomeMap {
         if (elevation < 40 && moist > 0.65) return BiomeType.WETLAND;
 
         // Whittaker-style classification
+        // Desert detection — large sand desert in hot + very dry zones
+        const duneStr = this.getDuneStrength(wx, wz);
+        if (duneStr > 0.4) return BiomeType.DESERT;
+
         if (temp > 0.75) {
             // Hot
             if (moist > 0.7) return BiomeType.TROPICAL_RAINFOREST;

@@ -19,11 +19,12 @@ export class TerrainChunk {
      * @param {object} noiseSet - { terrain, detail, erosion, micro }
      * @param {import('./biomes.js').BiomeMap} biomeMap
      */
-    constructor(cx, cz, noiseSet, biomeMap) {
+    constructor(cx, cz, noiseSet, biomeMap, seed = 42) {
         this.cx = cx;
         this.cz = cz;
         this.noiseSet = noiseSet;
         this.biomeMap = biomeMap;
+        this.seed = seed;
 
         this.worldX = cx * NATURE_CHUNK_SIZE;
         this.worldZ = cz * NATURE_CHUNK_SIZE;
@@ -69,6 +70,29 @@ export class TerrainChunk {
 
         // Erosion carves valleys
         h -= erosion * 4;
+
+        // ── Mountain amplification ──
+        const mtn = this.biomeMap.getMountainness(wx, wz);
+        if (mtn > 0) {
+            // Sharp ridges from absolute-value noise
+            const ridge = 1.0 - Math.abs(ns.terrain.noise2D(wx * 0.004 + 500, wz * 0.004 + 500));
+            const peak = fbm(ns.detail, wx * 0.008 + 800, wz * 0.008 + 800, 3, 2, 0.5);
+            h += mtn * (25 + ridge * 18 + peak * 8);
+            // Steeper micro-roughness on mountains
+            h += mtn * ns.micro.noise2D(wx * 0.08, wz * 0.08) * 3;
+        }
+
+        // ── Desert dune shaping ──
+        const duneStr = this.biomeMap.getDuneStrength(wx, wz);
+        if (duneStr > 0) {
+            // Rolling dune waves at two scales
+            const dune1 = Math.sin(wx * 0.04 + wz * 0.025 + ns.terrain.noise2D(wx * 0.01, wz * 0.01) * 2) * 0.5 + 0.5;
+            const dune2 = Math.sin(wx * 0.015 - wz * 0.035 + 2.0) * 0.5 + 0.5;
+            const duneH = dune1 * 4.5 + dune2 * 3;
+            h += duneStr * duneH;
+            // Flatten out low-frequency variation so dunes dominate
+            h = h * (1 - duneStr * 0.3) + (40 + duneH * duneStr) * (duneStr * 0.3);
+        }
 
         // Fine micro-roughness
         const micro = ns.micro.noise2D(wx * 0.2, wz * 0.2) * 0.15;
@@ -147,11 +171,84 @@ export class TerrainChunk {
                     }
                 }
 
-                // Altitude-based snow
-                if (h > 55) {
-                    _c2.setHex(0xeeeef4);
-                    const t = Math.min(1, (h - 55) / 8);
-                    _color.lerp(_c2, t);
+                // Mountain rock tint — exposed grey/brown rock at mountain elevations
+                if (biome === 'mountain') {
+                    const rockBlend = Math.min(1, Math.max(0, (h - 52) / 15));
+                    _c2.setHex(0x8a8878);
+                    _color.lerp(_c2, rockBlend * 0.6);
+                }
+
+                // Desert sand tint — warm golden sand
+                if (biome === 'desert') {
+                    _c2.setHex(0xe0c880);
+                    _color.lerp(_c2, 0.3);
+                }
+
+                // ── Advanced Snow System ──────────────────────────────────
+                // Snow depends on elevation, slope, noise patchiness,
+                // facing direction (north-facing bias), and wind patterns.
+
+                const SNOW_START   = 50;   // snow begins fading in
+                const SNOW_FULL    = 65;   // nearly guaranteed snow
+                const SNOW_PEAK    = 72;   // white-capped peaks
+
+                if (h > SNOW_START) {
+                    // 1) Elevation factor — gradual fade-in
+                    const elevFactor = Math.min(1, (h - SNOW_START) / (SNOW_FULL - SNOW_START));
+
+                    // 2) Slope detection — steep = less snow, flat = more
+                    let slope = 0;
+                    if (idx > 0 && gx > 0 && gz > 0) {
+                        const hL2 = this.heights[idx - 1];
+                        const hD2 = this.heights[idx - (res + 1)];
+                        slope = Math.abs(h - hL2) / step + Math.abs(h - hD2) / step;
+                    }
+                    // Cliffs (slope > 2.5) get almost no snow; gentle slopes get full
+                    const slopeFactor = Math.max(0, 1.0 - slope / 2.5);
+
+                    // 3) Noise patchiness — breaks up uniform snow edges
+                    const patchNoise = ns.micro.noise2D(wx * 0.06 + 1000, wz * 0.06 + 1000);
+                    const patchFactor = 0.5 + patchNoise * 0.5; // 0..1
+
+                    // 4) Wind-blown drift patterns — elongated streaks
+                    const windAngle = 0.7; // prevailing wind direction (radians)
+                    const windX = wx * Math.cos(windAngle) + wz * Math.sin(windAngle);
+                    const windDrift = ns.terrain.noise2D(windX * 0.03 + 2000, wz * 0.015 + 2000);
+                    const windFactor = 0.6 + windDrift * 0.4; // 0.2..1.0
+
+                    // 5) North-facing bias — approximate face normal from height differences
+                    let facingFactor = 1.0;
+                    if (gx > 0 && gz > 0 && gx < res && gz < res) {
+                        // dh/dz > 0 means surface faces -Z (north-ish) → more snow
+                        // dh/dz < 0 means surface faces +Z (south-ish) → less snow
+                        const hN = this.heights[(gz - 1) * (res + 1) + gx];
+                        const hS = this.heights[(gz + 1) * (res + 1) + gx];
+                        const dzSlope = (hS - hN) / (2 * step); // positive = north-facing
+                        facingFactor = 0.7 + dzSlope * 0.5; // slight bias
+                        facingFactor = Math.max(0.3, Math.min(1.2, facingFactor));
+                    }
+
+                    // 6) Peak bias — very high always snowy regardless of other factors
+                    const peakBoost = h > SNOW_PEAK ? 1.0 : 0.0;
+
+                    // Combine all factors
+                    let snowAmount = elevFactor * slopeFactor * patchFactor * windFactor * facingFactor;
+                    // Peak override — ensure white caps
+                    snowAmount = Math.max(snowAmount, peakBoost);
+                    snowAmount = Math.max(0, Math.min(1, snowAmount));
+
+                    if (snowAmount > 0.05) {
+                        // Vary snow color slightly — blue-white vs warm-white
+                        const snowTint = ns.micro.noise2D(wx * 0.12 + 3000, wz * 0.12 + 3000);
+                        if (snowTint > 0.3) {
+                            _c2.setHex(0xf0f0ff); // blue-white
+                        } else if (snowTint < -0.3) {
+                            _c2.setHex(0xe8e4da); // warm/dirty snow
+                        } else {
+                            _c2.setHex(0xeeeef4); // neutral snow
+                        }
+                        _color.lerp(_c2, snowAmount);
+                    }
                 }
 
                 // Near sea-level sand tint
@@ -231,6 +328,20 @@ export class TerrainChunk {
                h10 * fx * (1 - fz) +
                h01 * (1 - fx) * fz +
                h11 * fx * fz;
+    }
+
+    /**
+     * Fast biome lookup using the pre-computed biomes array (nearest-neighbour).
+     * Avoids re-evaluating noise — use this instead of biomeMap.getBiome() inside
+     * per-chunk builders that already have access to a built TerrainChunk.
+     */
+    sampleBiome(wx, wz) {
+        const lx = wx - this.worldX;
+        const lz = wz - this.worldZ;
+        const step = NATURE_CHUNK_SIZE / this.res;
+        const gx = Math.max(0, Math.min(this.res, Math.round(lx / step)));
+        const gz = Math.max(0, Math.min(this.res, Math.round(lz / step)));
+        return this.biomes[gz * (this.res + 1) + gx];
     }
 
     dispose() {

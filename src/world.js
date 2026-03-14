@@ -9,7 +9,7 @@ import { Chunk, CHUNK_SIZE, CHUNK_HEIGHT } from './chunk.js';
 import { MicroVoxelField, LOOSE_MATERIALS, HARD_MATERIALS, WOOD_MATERIALS, MICRO_UNIT, MICRO_RESOLUTION } from './microvoxel.js';
 import { MicroTerrainSystem } from './microterrain.js';
 
-const RENDER_DISTANCE = 6;
+const RENDER_DISTANCE = 5;
 const SEA_LEVEL = 32;
 const NATIVE_TREE_CELL_SIZE = 4;
 
@@ -98,12 +98,10 @@ export class World {
 
         // Nature terrain: ground below surface, water at sea level
         if (this.natureRenderer && this.dimension === 'overworld') {
-            const surfaceH = this.natureRenderer.getHeightAt(x, z);
-            if (y < surfaceH) return BlockType.STONE; // generic solid
-            if (y < 38 && surfaceH < 38) {
-                if (targetFluids) return BlockType.WATER;
-                return BlockType.WATER;
-            }
+            const m = this.natureRenderer.getMaterialAtPosition(x, y, z);
+            if (m === 1) return BlockType.STONE;
+            if (m === 9) return BlockType.WATER;
+            if (m === 24) return BlockType.LAVA;
             return BlockType.AIR;
         }
 
@@ -119,10 +117,72 @@ export class World {
         if (this.natureRenderer && this.dimension === 'overworld') {
             const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
             const key = this._blockKey(bx, by, bz);
-            if (this.placedBlocks.has(key)) return true;
+            if (this.placedBlocks.has(key)) {
+                const placed = this.placedBlocks.get(key);
+                if (!isSolid(placed)) return false;
+                // Sub-block AABB check for thin plank types
+                const bounds = this._getBlockAABB(placed, bx, by, bz);
+                if (bounds) return (x >= bounds.minX && x <= bounds.maxX &&
+                                    y >= bounds.minY && y <= bounds.maxY &&
+                                    z >= bounds.minZ && z <= bounds.maxZ);
+                return true;
+            }
             return this.natureRenderer.isSolidAtPosition(x, y, z);
         }
+
+        // For chunk-based blocks, also check sub-block AABB
+        const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
+        const structural = this.getBlock(bx, by, bz);
+        if (structural !== BlockType.AIR && isSolid(structural)) {
+            const bounds = this._getBlockAABB(structural, bx, by, bz);
+            if (bounds) return (x >= bounds.minX && x <= bounds.maxX &&
+                                y >= bounds.minY && y <= bounds.maxY &&
+                                z >= bounds.minZ && z <= bounds.maxZ);
+            return true;
+        }
         return isSolid(this.getMaterialAtPosition(x, y, z));
+    }
+
+    /**
+     * Returns the actual AABB for thin plank blocks, or null for full-size blocks.
+     * Coordinates are world-space.
+     */
+    _getBlockAABB(type, bx, by, bz) {
+        const T = 0.0625; // 1/16
+
+        // Horizontal beams: 0.5 wide × 0.0625 tall × 1 long (or full-width for doubles)
+        // NS beams: half-width on X, full Z
+        if (type === BlockType.PLANK_BEAM_NS || type === BlockType.BIRCH_PLANK_BEAM_NS || type === BlockType.SPRUCE_PLANK_BEAM_NS)
+            return { minX: bx, maxX: bx + 0.5, minY: by, maxY: by + T, minZ: bz, maxZ: bz + 1 };
+        // EW beams: full X, half-width on Z
+        if (type === BlockType.PLANK_BEAM_EW || type === BlockType.BIRCH_PLANK_BEAM_EW || type === BlockType.SPRUCE_PLANK_BEAM_EW)
+            return { minX: bx, maxX: bx + 1, minY: by, maxY: by + T, minZ: bz, maxZ: bz + 0.5 };
+        // NS double: full X, full Z, thin Y
+        if (type === BlockType.PLANK_BEAM_NS_DOUBLE || type === BlockType.BIRCH_PLANK_BEAM_NS_DOUBLE || type === BlockType.SPRUCE_PLANK_BEAM_NS_DOUBLE)
+            return { minX: bx, maxX: bx + 1, minY: by, maxY: by + T, minZ: bz, maxZ: bz + 1 };
+        // EW double: full X, full Z, thin Y
+        if (type === BlockType.PLANK_BEAM_EW_DOUBLE || type === BlockType.BIRCH_PLANK_BEAM_EW_DOUBLE || type === BlockType.SPRUCE_PLANK_BEAM_EW_DOUBLE)
+            return { minX: bx, maxX: bx + 1, minY: by, maxY: by + T, minZ: bz, maxZ: bz + 1 };
+
+        // Vertical planks: 0.5 wide × 1 tall × 0.0625 thick (or full-width for doubles)
+        // NS vert: half X, full Y, thin Z (flush to z=0 edge)
+        if (type === BlockType.VERT_PLANK_NS || type === BlockType.BIRCH_VERT_PLANK_NS || type === BlockType.SPRUCE_VERT_PLANK_NS)
+            return { minX: bx, maxX: bx + 0.5, minY: by, maxY: by + 1, minZ: bz, maxZ: bz + T };
+        // EW vert: thin X, full Y, half Z (flush to x=0 edge)
+        if (type === BlockType.VERT_PLANK_EW || type === BlockType.BIRCH_VERT_PLANK_EW || type === BlockType.SPRUCE_VERT_PLANK_EW)
+            return { minX: bx, maxX: bx + T, minY: by, maxY: by + 1, minZ: bz, maxZ: bz + 0.5 };
+        // NS double vert: full X, full Y, thin Z
+        if (type === BlockType.VERT_PLANK_NS_DOUBLE || type === BlockType.BIRCH_VERT_PLANK_NS_DOUBLE || type === BlockType.SPRUCE_VERT_PLANK_NS_DOUBLE)
+            return { minX: bx, maxX: bx + 1, minY: by, maxY: by + 1, minZ: bz, maxZ: bz + T };
+        // EW double vert: thin X, full Y, full Z
+        if (type === BlockType.VERT_PLANK_EW_DOUBLE || type === BlockType.BIRCH_VERT_PLANK_EW_DOUBLE || type === BlockType.SPRUCE_VERT_PLANK_EW_DOUBLE)
+            return { minX: bx, maxX: bx + T, minY: by, maxY: by + 1, minZ: bz, maxZ: bz + 1 };
+
+        // Slabs: half-height
+        if (type === BlockType.OAK_SLAB || type === BlockType.COBBLE_SLAB)
+            return { minX: bx, maxX: bx + 1, minY: by, maxY: by + 0.5, minZ: bz, maxZ: bz + 1 };
+
+        return null; // full 1×1×1 block
     }
 
     raycastVoxel(origin, direction, maxDistance, targetFluids = false) {
@@ -1407,20 +1467,97 @@ export class World {
     }
 
     /** Switch dimension */
-    switchDimension(playerX, playerZ) {
+    _setBlockEnsured(wx, wy, wz, type) {
+        if (!(this.natureRenderer && this.dimension === 'overworld')) {
+            const cx = Math.floor(wx / CHUNK_SIZE);
+            const cz = Math.floor(wz / CHUNK_SIZE);
+            this.generateChunk(cx, cz);
+        }
+        this.setBlock(wx, wy, wz, type);
+    }
+
+    _ensurePortalAt(targetX, targetZ, axis = 'x') {
+        const baseX = axis === 'x' ? Math.floor(targetX) - 1 : Math.floor(targetX);
+        const baseZ = axis === 'x' ? Math.floor(targetZ) : Math.floor(targetZ) - 1;
+        const spawnY = this.getSpawnHeight(baseX + 1.5, baseZ + 0.5);
+        const baseY = Math.max(3, Math.min(CHUNK_HEIGHT - 8, Math.floor(spawnY) - 2));
+
+        // Clear a little room around the frame.
+        for (let dy = 0; dy <= 5; dy++) {
+            for (let dx = -1; dx <= 4; dx++) {
+                for (let dz = -1; dz <= 1; dz++) {
+                    const wx = axis === 'x' ? baseX + dx : baseX + dz;
+                    const wz = axis === 'x' ? baseZ + dz : baseZ + dx;
+                    this._setBlockEnsured(wx, baseY + dy, wz, BlockType.AIR);
+                }
+            }
+        }
+
+        // Build obsidian frame + lit interior.
+        for (let dy = 0; dy < 5; dy++) {
+            for (let d = 0; d < 4; d++) {
+                const isFrame = dy === 0 || dy === 4 || d === 0 || d === 3;
+                const wx = axis === 'x' ? baseX + d : baseX;
+                const wz = axis === 'x' ? baseZ : baseZ + d;
+                this._setBlockEnsured(wx, baseY + dy, wz, isFrame ? BlockType.OBSIDIAN : BlockType.PORTAL);
+            }
+        }
+
+        // Small stable footing in front of portal.
+        for (let d = 0; d < 4; d++) {
+            const wx = axis === 'x' ? baseX + d : baseX;
+            const wz = axis === 'x' ? baseZ - 1 : baseZ + d;
+            const support = this.dimension === 'nether' ? BlockType.NETHERRACK : BlockType.STONE_BRICKS;
+            this._setBlockEnsured(wx, baseY - 1, wz, support);
+        }
+
+        return {
+            x: baseX + 1.5,
+            y: baseY + 2.1,
+            z: baseZ + 0.5,
+            baseX,
+            baseY,
+            baseZ,
+            axis,
+        };
+    }
+
+    switchDimension(playerPos) {
+        const px = Math.floor((playerPos && Number.isFinite(playerPos.x)) ? playerPos.x : 0);
+        const pz = Math.floor((playerPos && Number.isFinite(playerPos.z)) ? playerPos.z : 0);
         const newDim = this.dimension === 'overworld' ? 'nether' : 'overworld';
+
         // Hide current dimension chunks
         for (const chunk of this.getActiveChunks().values()) {
             if (chunk.mesh) chunk.mesh.visible = false;
         }
+
         this.dimension = newDim;
-        this.microTerrain.group.visible = this.dimension === 'overworld';
-        this.microvoxels.group.visible = true;
+        this.microTerrain.group.visible = this.dimension === 'overworld' && !this.natureRenderer;
+        this.microvoxels.group.visible = this.dimension !== 'overworld' || !this.natureRenderer;
+
+        let dest;
+        if (newDim === 'overworld' && this.overworldPortalReturn) {
+            // Return to the known spawn-side portal.
+            const r = this.overworldPortalReturn;
+            dest = this._ensurePortalAt(r.baseX + 1, r.baseZ, r.axis || 'x');
+        } else {
+            const targetX = newDim === 'nether' ? Math.floor(px / 8) : px * 8;
+            const targetZ = newDim === 'nether' ? Math.floor(pz / 8) : pz * 8;
+            dest = this._ensurePortalAt(targetX, targetZ, 'x');
+        }
+
         // Show/generate new dimension chunks
         for (const chunk of this.getActiveChunks().values()) {
             if (chunk.mesh) chunk.mesh.visible = true;
         }
-        return newDim;
+
+        return {
+            dimension: newDim,
+            x: dest.x,
+            y: dest.y,
+            z: dest.z,
+        };
     }
 
     /* ---------- Update Loop ---------- */
@@ -1455,32 +1592,40 @@ export class World {
             }
         }
 
-        // Rebuild dirty meshes
-        let rebuilt = 0;
-        const MAX_REBUILD = 3;
+        // Rebuild dirty meshes — skip when nature renderer handles rendering
         const hideOldMeshes = !!this.natureRenderer && this.dimension === 'overworld';
-        for (const chunk of chunks.values()) {
-            if (chunk.dirty && rebuilt < MAX_REBUILD) {
-                const mesh = chunk.buildMesh((wx, wy, wz) => this.getBlock(wx, wy, wz), this.openDoors);
-                if (hideOldMeshes) mesh.visible = false;
-                this.scene.add(mesh);
-                rebuilt++;
+        if (!hideOldMeshes) {
+            let rebuilt = 0;
+            const MAX_REBUILD = 3;
+            for (const chunk of chunks.values()) {
+                if (chunk.dirty && rebuilt < MAX_REBUILD) {
+                    const mesh = chunk.buildMesh((wx, wy, wz) => this.getBlock(wx, wy, wz), this.openDoors);
+                    this.scene.add(mesh);
+                    rebuilt++;
+                }
+            }
+        } else {
+            // Still mark chunks as not dirty so they don't pile up
+            for (const chunk of chunks.values()) {
+                if (chunk.dirty) chunk.dirty = false;
             }
         }
 
-        this.microvoxels.update();
+        if (!hideOldMeshes) this.microvoxels.update();
 
-        // Fluid simulation
-        this.waterFlowTimer += dt;
-        this.lavaFlowTimer += dt;
-        if (!(this.nativeMicroTerrain && this.dimension === 'overworld')) {
-            if (this.waterFlowTimer >= 0.2) {
-                this.waterFlowTimer = 0;
-                this.simulateFluidAround(playerX, playerZ, BlockType.WATER, 24, 14, 90, 4);
-            }
-            if (this.lavaFlowTimer >= 0.6) {
-                this.lavaFlowTimer = 0;
-                this.simulateFluidAround(playerX, playerZ, BlockType.LAVA, 18, 10, 45, 4);
+        // Fluid simulation — skip when nature renderer handles rendering
+        if (!hideOldMeshes) {
+            this.waterFlowTimer += dt;
+            this.lavaFlowTimer += dt;
+            if (!(this.nativeMicroTerrain && this.dimension === 'overworld')) {
+                if (this.waterFlowTimer >= 0.2) {
+                    this.waterFlowTimer = 0;
+                    this.simulateFluidAround(playerX, playerZ, BlockType.WATER, 24, 14, 90, 4);
+                }
+                if (this.lavaFlowTimer >= 0.6) {
+                    this.lavaFlowTimer = 0;
+                    this.simulateFluidAround(playerX, playerZ, BlockType.LAVA, 18, 10, 45, 4);
+                }
             }
         }
 

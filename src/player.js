@@ -69,6 +69,7 @@ export class Player {
         // Block interaction
         this.raycaster = new THREE.Raycaster();
         this.highlightBox = null;
+        this.placementPreview = null; // wireframe showing where plank will be placed
 
         // UI state
         this.inventoryOpen = false;
@@ -123,6 +124,11 @@ export class Player {
         this.onOpenEnchantingTable = null;
         this.onBlockPlace = null;   // (x, y, z, blockType) - block placed by player
         this.onBlockRemove = null;  // (x, y, z) - block removed by player
+        this.onRightClickWorld = null; // () => boolean, return true to consume right-click
+        this.onRotatePlacement = null; // () - rotate log placement axis
+        this.onMineNature = null;   // (wx, wy, wz, toolKind) => {mined, yields} — mine nature terrain nodes
+        this.onGetNatureMineTarget = null; // (origin, direction, reach) => {x,y,z,hitPoint,radius,nodeType}|null
+        this.onDigTerrain = null;   // (wx, wz) — dig hole in smooth terrain and get dirt
 
         // Hotbar wheel smoothing
         this.hotbarScrollAccumulator = 0;
@@ -176,6 +182,11 @@ export class Player {
                 case 'Digit7': this.inventory.selectedSlot = 6; break;
                 case 'Digit8': this.inventory.selectedSlot = 7; break;
                 case 'Digit9': this.inventory.selectedSlot = 8; break;
+                case 'KeyR':
+                    if (this.locked && this.onRotatePlacement) {
+                        this.onRotatePlacement();
+                    }
+                    break;
             }
         });
 
@@ -202,6 +213,7 @@ export class Player {
         const overlay = document.getElementById('overlay');
         document.addEventListener('click', (e) => {
             if (this.inventoryOpen || this.dead) return;
+            if (e.target && e.target.closest && e.target.closest('[data-no-pointerlock="true"]')) return;
             if (!this.locked) {
                 document.body.requestPointerLock();
             }
@@ -220,7 +232,16 @@ export class Player {
         document.addEventListener('mousedown', (e) => {
             if (!this.locked || this.inventoryOpen || this.dead) return;
             if (e.button === 0) this.startMining();
-            if (e.button === 2) this.interactBlock();
+            if (e.button === 2) {
+                e.preventDefault();
+                try {
+                    if (this.onRightClickWorld && this.onRightClickWorld(e)) return;
+                } catch (err) {
+                    console.error('onRightClickWorld failed:', err);
+                    return;
+                }
+                this.interactBlock();
+            }
         });
 
         document.addEventListener('mouseup', (e) => {
@@ -265,6 +286,17 @@ export class Player {
         });
         this.highlightBox = new THREE.Mesh(geo, mat);
         this.highlightBox.visible = false;
+
+        // Placement preview wireframe for planks (shows where block will go)
+        const previewMat = new THREE.MeshBasicMaterial({
+            color: 0x00ff00,
+            wireframe: true,
+            transparent: true,
+            opacity: 0.5,
+        });
+        // Default 1x1x1; we'll swap geometry dynamically
+        this.placementPreview = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), previewMat);
+        this.placementPreview.visible = false;
 
         // Mining break overlay (darkens as you mine)
         const breakGeo = new THREE.BoxGeometry(1.01, 1.01, 1.01);
@@ -446,7 +478,18 @@ export class Player {
                 this.storeLooseMaterial(type, cells);
                 changed = true;
             }
-            if (changed) this.toolActionTimer = TOOL_ACTION_INTERVAL;
+            if (changed) {
+                this.toolActionTimer = TOOL_ACTION_INTERVAL;
+            } else if (this.onMineNature) {
+                // If no loose material was scooped, try digging nature dirt
+                const wx = Math.floor(target.hitPoint.x);
+                const wy = Math.floor(target.hitPoint.y);
+                const wz = Math.floor(target.hitPoint.z);
+                const result = this.onMineNature(wx, wy, wz, 'shovel');
+                if (result && result.mined) {
+                    this.toolActionTimer = TOOL_ACTION_INTERVAL;
+                }
+            }
             return;
         }
 
@@ -494,9 +537,21 @@ export class Player {
         }
 
         const activeToolKind = this.getActiveToolKind();
-        if (activeToolKind === 'shovel' || activeToolKind === 'pickaxe' || activeToolKind === 'axe') {
+        if (activeToolKind === 'shovel') {
+            this._updateShovelDig(dt);
+            return;
+        }
+        if (activeToolKind === 'axe') {
             this.updateToolAction(dt);
             return;
+        }
+
+        if (activeToolKind === 'pickaxe' && this.onMineNature) {
+            const natureNodeTarget = this.getTargetNatureNode();
+            if (natureNodeTarget) {
+                this._updateNatureMining(dt, natureNodeTarget);
+                return;
+            }
         }
 
         const target = this.getTargetBlock();
@@ -508,11 +563,17 @@ export class Player {
         }
 
         // Don't allow mining nature terrain ground — only real (placed) blocks
+        // BUT allow mining mineable nature nodes (boulders, ore)
         const placedBlock = this.world.getBlock(target.x, target.y, target.z);
         if (placedBlock === BlockType.AIR) {
-            this.mineProgress = 0;
-            this.mineTarget = null;
-            this.mineBreakOverlay.visible = false;
+            // Check for mineable nature node at this location
+            if (this.onMineNature && activeToolKind === 'pickaxe') {
+                this._updateNatureMining(dt, target);
+            } else {
+                this.mineProgress = 0;
+                this.mineTarget = null;
+                this.mineBreakOverlay.visible = false;
+            }
             return;
         }
 
@@ -534,13 +595,125 @@ export class Player {
         this.mineProgress += dt;
 
         // Show break overlay
+        const overlayScale = Math.max(1, (target.radius || 0.5) * 2);
+        this.mineBreakOverlay.scale.set(overlayScale, overlayScale, overlayScale);
+        if (target.hitPoint) {
+            this.mineBreakOverlay.position.copy(target.hitPoint);
+        } else {
+            this.mineBreakOverlay.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
+        }
+        this.mineBreakOverlay.visible = true;
+        this.mineBreakOverlay.material.opacity = Math.min(0.6, (this.mineProgress / this.mineTime) * 0.6);
+
+        if (this.mineProgress >= this.mineTime) {
+            this.completeBreak(target);
+        }
+    }
+
+    /**
+     * Handle mining nature terrain nodes (boulders, ore).
+     * Called from updateMining when the target is nature terrain and player has a pickaxe.
+     */
+    _updateNatureMining(dt, target) {
+        const held = this.inventory.getHeldItem();
+        const tool = held ? ToolData[held.id] : null;
+        const tier = (tool && tool.type === 'pickaxe') ? tool.tier : null;
+
+        // Faster swing with better pickaxe
+        const speed = tool ? tool.speed : 1.0;
+        const NATURE_MINE_TIME = 1.4 / speed; // base 1.4s scaled by tool speed
+
+        // Stable identity: use rounded node center so float jitter doesn't reset progress
+        const nx = Math.round(target.x * 100);
+        const ny = Math.round(target.y * 100);
+        const nz = Math.round(target.z * 100);
+
+        if (!this.mineTarget ||
+            this.mineTarget._nx !== nx ||
+            this.mineTarget._ny !== ny ||
+            this.mineTarget._nz !== nz ||
+            !this.mineTarget.isNature) {
+            this.mineTarget = { x: target.x, y: target.y, z: target.z, _nx: nx, _ny: ny, _nz: nz, isNature: true };
+            this.mineProgress = 0;
+            this.mineTime = NATURE_MINE_TIME;
+        }
+
+        this.mineProgress += dt;
+
+        // Show break overlay centred on the node
+        const overlayScale = Math.max(1, (target.radius || 0.5) * 2.2);
+        this.mineBreakOverlay.scale.set(overlayScale, overlayScale, overlayScale);
+        this.mineBreakOverlay.position.set(target.x, target.y, target.z);
+        this.mineBreakOverlay.visible = true;
+        this.mineBreakOverlay.material.opacity = Math.min(0.6, (this.mineProgress / this.mineTime) * 0.6);
+
+        if (this.mineProgress >= this.mineTime) {
+            // Call the nature mining handler with tier info
+            const result = this.onMineNature(target.x, target.y, target.z, 'pickaxe', tier);
+            if (result && result.mined) {
+                // Yields are handled by main.js via the callback
+            }
+            this.mineProgress = 0;
+            this.mineTarget = null;
+            this.mineBreakOverlay.visible = false;
+        }
+    }
+
+    /**
+     * Handle shovel digging on terrain surface.
+     * Timed action: 1.0s base for wooden shovel, faster for better shovels.
+     * On completion, calls onDigTerrain to deform terrain + give dirt.
+     */
+    _updateShovelDig(dt) {
+        // Use getTargetBlock first (works for nature terrain surface hits)
+        const target = this.getTargetBlock();
+        if (!target || !target.natureHit) {
+            this.mineProgress = 0;
+            this.mineTarget = null;
+            this.mineBreakOverlay.visible = false;
+            return;
+        }
+
+        const held = this.inventory.getHeldItem();
+        const tool = held ? ToolData[held.id] : null;
+        if (!tool || tool.type !== 'shovel') {
+            this.mineProgress = 0;
+            this.mineTarget = null;
+            this.mineBreakOverlay.visible = false;
+            return;
+        }
+
+        // Base dig time 1.0s for wooden shovel, scaled by tool speed
+        const SHOVEL_DIG_BASE = 1.0;
+        const digTime = SHOVEL_DIG_BASE / tool.speed;
+
+        // If looking at a different block, reset progress
+        if (!this.mineTarget ||
+            this.mineTarget.x !== target.x ||
+            this.mineTarget.y !== target.y ||
+            this.mineTarget.z !== target.z ||
+            !this.mineTarget.isShovelDig) {
+            this.mineTarget = { x: target.x, y: target.y, z: target.z, block: target.block, isShovelDig: true };
+            this.mineProgress = 0;
+            this.mineTime = digTime;
+        }
+
+        this.mineProgress += dt;
+
+        // Show break overlay
         this.mineBreakOverlay.scale.set(1, 1, 1);
         this.mineBreakOverlay.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
         this.mineBreakOverlay.visible = true;
         this.mineBreakOverlay.material.opacity = Math.min(0.6, (this.mineProgress / this.mineTime) * 0.6);
 
         if (this.mineProgress >= this.mineTime) {
-            this.completeBreak(target);
+            // Dig completed — call terrain dig handler
+            if (this.onDigTerrain) {
+                this.onDigTerrain(target.x + 0.5, target.z + 0.5);
+            }
+            this.mineProgress = 0;
+            this.mineTarget = null;
+            this.mineBreakOverlay.visible = false;
         }
     }
 
@@ -751,16 +924,28 @@ export class Player {
 
             let nx, ny, nz;
             if (fromNatureTerrain) {
-                // Nature terrain hit — place the block AT the surface level
-                // (partially embedded in the terrain, matching the highlight outline)
-                const surfaceH = this.world.natureRenderer
-                    ? this.world.natureRenderer.getHeightAt(pos.x, pos.z)
-                    : pos.y;
-                const surfaceBy = Math.floor(surfaceH);
+                // Nature terrain hit — compute proper placement normal from ray step
+                const prev = new THREE.Vector3().copy(this.camera.position).addScaledVector(dir, t - step);
+                const pbx = Math.floor(prev.x);
+                const pby = Math.floor(prev.y);
+                const pbz = Math.floor(prev.z);
+                nx = pbx - bx;
+                ny = pby - by;
+                nz = pbz - bz;
+
+                // If normal is zero (same block cell — terrain surface is mid-cell),
+                // derive from the ray direction: the outward face of terrain is
+                // opposite to the dominant component of the look direction.
+                if (nx === 0 && ny === 0 && nz === 0) {
+                    const adx = Math.abs(dir.x), ady = Math.abs(dir.y), adz = Math.abs(dir.z);
+                    if (ady >= adx && ady >= adz) ny = dir.y < 0 ? 1 : -1;
+                    else if (adx >= adz) nx = dir.x < 0 ? 1 : -1;
+                    else nz = dir.z < 0 ? 1 : -1;
+                }
 
                 return {
-                    x: bx, y: surfaceBy, z: bz,
-                    nx: 0, ny: 0, nz: 0,
+                    x: bx, y: by, z: bz,
+                    nx, ny, nz,
                     block,
                     natureHit: true
                 };
@@ -787,6 +972,13 @@ export class Player {
         const dir = new THREE.Vector3();
         this.camera.getWorldDirection(dir);
         return this.world.raycastVoxel(this.camera.position, dir, REACH_DISTANCE, targetFluids);
+    }
+
+    getTargetNatureNode() {
+        if (!this.onGetNatureMineTarget) return null;
+        const dir = new THREE.Vector3();
+        this.camera.getWorldDirection(dir);
+        return this.onGetNatureMineTarget(this.camera.position, dir, REACH_DISTANCE) || null;
     }
 
     getPlacementTarget(targetFluids = false) {
@@ -950,6 +1142,16 @@ export class Player {
         let py = placementTarget.y + placementTarget.ny;
         let pz = placementTarget.z + placementTarget.nz;
 
+        // For nature terrain, place at the target cell directly (where the highlight is).
+        // Nature terrain surfaces are smooth and don't align to the block grid, so the
+        // normal-offset approach used for placed blocks doesn't work — the target cell
+        // already straddles the visible terrain surface at the right level.
+        if (placementTarget.natureHit) {
+            px = placementTarget.x;
+            py = placementTarget.y;
+            pz = placementTarget.z;
+        }
+
         if (held.id === BlockType.TORCH) {
             if (!isSolid(placementTarget.block)) return;
 
@@ -1003,6 +1205,207 @@ export class Player {
             return;
         }
 
+        // Plank Beam — 2 blocks long, half-width, orientation from facing
+        // Covers all wood types: oak, birch, spruce
+        // Also supports upgrading single → double when placing into existing single beam
+        const BEAM_NS_TYPES = new Set([BlockType.PLANK_BEAM_NS, BlockType.BIRCH_PLANK_BEAM_NS, BlockType.SPRUCE_PLANK_BEAM_NS]);
+        const BEAM_EW_TYPES = new Set([BlockType.PLANK_BEAM_EW, BlockType.BIRCH_PLANK_BEAM_EW, BlockType.SPRUCE_PLANK_BEAM_EW]);
+        const ALL_SINGLE_BEAMS = new Set([...BEAM_NS_TYPES, ...BEAM_EW_TYPES]);
+        const BEAM_EW_MAP = {
+            [BlockType.PLANK_BEAM_NS]: BlockType.PLANK_BEAM_EW,
+            [BlockType.BIRCH_PLANK_BEAM_NS]: BlockType.BIRCH_PLANK_BEAM_EW,
+            [BlockType.SPRUCE_PLANK_BEAM_NS]: BlockType.SPRUCE_PLANK_BEAM_EW,
+        };
+        const SINGLE_TO_DOUBLE = {
+            [BlockType.PLANK_BEAM_NS]: BlockType.PLANK_BEAM_NS_DOUBLE,
+            [BlockType.PLANK_BEAM_EW]: BlockType.PLANK_BEAM_EW_DOUBLE,
+            [BlockType.BIRCH_PLANK_BEAM_NS]: BlockType.BIRCH_PLANK_BEAM_NS_DOUBLE,
+            [BlockType.BIRCH_PLANK_BEAM_EW]: BlockType.BIRCH_PLANK_BEAM_EW_DOUBLE,
+            [BlockType.SPRUCE_PLANK_BEAM_NS]: BlockType.SPRUCE_PLANK_BEAM_NS_DOUBLE,
+            [BlockType.SPRUCE_PLANK_BEAM_EW]: BlockType.SPRUCE_PLANK_BEAM_EW_DOUBLE,
+        };
+
+        if (BEAM_NS_TYPES.has(held.id) || BEAM_EW_TYPES.has(held.id)) {
+            // First check: are we targeting an existing single beam? → upgrade BOTH cells to double
+            const targetBlock = this.world.getBlock(placementTarget.x, placementTarget.y, placementTarget.z);
+            if (ALL_SINGLE_BEAMS.has(targetBlock)) {
+                const doubleType = SINGLE_TO_DOUBLE[targetBlock];
+                if (doubleType) {
+                    const tx = placementTarget.x, ty = placementTarget.y, tz = placementTarget.z;
+                    // Upgrade the targeted cell
+                    this.world.setBlock(tx, ty, tz, doubleType);
+                    if (this.onBlockPlace) this.onBlockPlace(tx, ty, tz, doubleType, held);
+
+                    // Find and upgrade the companion cell (the other half of the 2-block beam)
+                    const isNS = BEAM_NS_TYPES.has(targetBlock);
+                    const companionOffsets = isNS ? [[0,0,1],[0,0,-1]] : [[1,0,0],[-1,0,0]];
+                    for (const [cdx, cdy, cdz] of companionOffsets) {
+                        const cx = tx + cdx, cy = ty + cdy, cz = tz + cdz;
+                        const companionBlock = this.world.getBlock(cx, cy, cz);
+                        if (companionBlock === targetBlock) {
+                            const companionDouble = SINGLE_TO_DOUBLE[companionBlock];
+                            if (companionDouble) {
+                                this.world.setBlock(cx, cy, cz, companionDouble);
+                                if (this.onBlockPlace) this.onBlockPlace(cx, cy, cz, companionDouble, held);
+                            }
+                            break;
+                        }
+                    }
+
+                    this.inventory.useHeldItem();
+                    return;
+                }
+            }
+
+            if (!isSolid(placementTarget.block) && !ALL_SINGLE_BEAMS.has(placementTarget.block)) return;
+
+            px = placementTarget.x + placementTarget.nx;
+            py = placementTarget.y + placementTarget.ny;
+            pz = placementTarget.z + placementTarget.nz;
+
+            // Find the NS base type for this beam family
+            let nsBase = held.id;
+            for (const [ns, ew] of Object.entries(BEAM_EW_MAP)) {
+                if (Number(ns) === held.id || ew === held.id) { nsBase = Number(ns); break; }
+            }
+            const ewVariant = BEAM_EW_MAP[nsBase];
+
+            // Determine beam direction from player facing
+            const forward = new THREE.Vector3();
+            this.camera.getWorldDirection(forward);
+            let dx = 0, dz = 0;
+            let beamType;
+            if (Math.abs(forward.x) > Math.abs(forward.z)) {
+                dx = forward.x >= 0 ? 1 : -1;
+                beamType = ewVariant;
+            } else {
+                dz = forward.z >= 0 ? 1 : -1;
+                beamType = nsBase;
+            }
+
+            const px2 = px + dx;
+            const py2 = py;
+            const pz2 = pz + dz;
+
+            // Check if landing on existing single beams → upgrade those too
+            const existing1 = this.world.getBlock(px, py, pz);
+            const existing2 = this.world.getBlock(px2, py2, pz2);
+            const canPlace1 = this.isReplaceableAt(px, py, pz) || (ALL_SINGLE_BEAMS.has(existing1) && SINGLE_TO_DOUBLE[existing1]);
+            const canPlace2 = this.isReplaceableAt(px2, py2, pz2) || (ALL_SINGLE_BEAMS.has(existing2) && SINGLE_TO_DOUBLE[existing2]);
+
+            if (!canPlace1 || !canPlace2) return;
+            if (this.isCellInsidePlayer(px, py, pz) || this.isCellInsidePlayer(px2, py2, pz2)) return;
+
+            const type1 = ALL_SINGLE_BEAMS.has(existing1) ? SINGLE_TO_DOUBLE[existing1] : beamType;
+            const type2 = ALL_SINGLE_BEAMS.has(existing2) ? SINGLE_TO_DOUBLE[existing2] : beamType;
+
+            this.world.setBlock(px, py, pz, type1);
+            this.world.setBlock(px2, py2, pz2, type2);
+            this.inventory.useHeldItem();
+            if (this.onBlockPlace) {
+                this.onBlockPlace(px, py, pz, type1, held);
+                this.onBlockPlace(px2, py2, pz2, type2, held);
+            }
+            return;
+        }
+
+        // Vertical Plank — 2 blocks tall, half-width wall panel, orientation from facing
+        const VERT_NS_TYPES = new Set([BlockType.VERT_PLANK_NS, BlockType.BIRCH_VERT_PLANK_NS, BlockType.SPRUCE_VERT_PLANK_NS]);
+        const VERT_EW_TYPES = new Set([BlockType.VERT_PLANK_EW, BlockType.BIRCH_VERT_PLANK_EW, BlockType.SPRUCE_VERT_PLANK_EW]);
+        const ALL_SINGLE_VERTS = new Set([...VERT_NS_TYPES, ...VERT_EW_TYPES]);
+        const VERT_EW_MAP = {
+            [BlockType.VERT_PLANK_NS]: BlockType.VERT_PLANK_EW,
+            [BlockType.BIRCH_VERT_PLANK_NS]: BlockType.BIRCH_VERT_PLANK_EW,
+            [BlockType.SPRUCE_VERT_PLANK_NS]: BlockType.SPRUCE_VERT_PLANK_EW,
+        };
+        const VERT_SINGLE_TO_DOUBLE = {
+            [BlockType.VERT_PLANK_NS]: BlockType.VERT_PLANK_NS_DOUBLE,
+            [BlockType.VERT_PLANK_EW]: BlockType.VERT_PLANK_EW_DOUBLE,
+            [BlockType.BIRCH_VERT_PLANK_NS]: BlockType.BIRCH_VERT_PLANK_NS_DOUBLE,
+            [BlockType.BIRCH_VERT_PLANK_EW]: BlockType.BIRCH_VERT_PLANK_EW_DOUBLE,
+            [BlockType.SPRUCE_VERT_PLANK_NS]: BlockType.SPRUCE_VERT_PLANK_NS_DOUBLE,
+            [BlockType.SPRUCE_VERT_PLANK_EW]: BlockType.SPRUCE_VERT_PLANK_EW_DOUBLE,
+        };
+
+        if (VERT_NS_TYPES.has(held.id) || VERT_EW_TYPES.has(held.id)) {
+            // First check: targeting existing single vert plank → upgrade both cells to double
+            const targetBlock = this.world.getBlock(placementTarget.x, placementTarget.y, placementTarget.z);
+            if (ALL_SINGLE_VERTS.has(targetBlock)) {
+                const doubleType = VERT_SINGLE_TO_DOUBLE[targetBlock];
+                if (doubleType) {
+                    const tx = placementTarget.x, ty = placementTarget.y, tz = placementTarget.z;
+                    this.world.setBlock(tx, ty, tz, doubleType);
+                    if (this.onBlockPlace) this.onBlockPlace(tx, ty, tz, doubleType, held);
+
+                    // Find and upgrade the companion cell (the other block in the 2-tall span)
+                    const companionOffsets = [[0,1,0],[0,-1,0]];
+                    for (const [cdx, cdy, cdz] of companionOffsets) {
+                        const cx = tx + cdx, cy = ty + cdy, cz = tz + cdz;
+                        const companionBlock = this.world.getBlock(cx, cy, cz);
+                        if (companionBlock === targetBlock) {
+                            const companionDouble = VERT_SINGLE_TO_DOUBLE[companionBlock];
+                            if (companionDouble) {
+                                this.world.setBlock(cx, cy, cz, companionDouble);
+                                if (this.onBlockPlace) this.onBlockPlace(cx, cy, cz, companionDouble, held);
+                            }
+                            break;
+                        }
+                    }
+
+                    this.inventory.useHeldItem();
+                    return;
+                }
+            }
+
+            if (!isSolid(placementTarget.block) && !ALL_SINGLE_VERTS.has(placementTarget.block)) return;
+
+            px = placementTarget.x + placementTarget.nx;
+            py = placementTarget.y + placementTarget.ny;
+            pz = placementTarget.z + placementTarget.nz;
+
+            // Find the NS base type for this vert family
+            let nsBase = held.id;
+            for (const [ns, ew] of Object.entries(VERT_EW_MAP)) {
+                if (Number(ns) === held.id || ew === held.id) { nsBase = Number(ns); break; }
+            }
+            const ewVariant = VERT_EW_MAP[nsBase];
+
+            // Determine wall orientation from player facing (NS wall = thin on Z, EW wall = thin on X)
+            const forward = new THREE.Vector3();
+            this.camera.getWorldDirection(forward);
+            let vertType;
+            if (Math.abs(forward.z) > Math.abs(forward.x)) {
+                // Looking mostly N/S → place NS wall (thin on Z)
+                vertType = nsBase;
+            } else {
+                // Looking mostly E/W → place EW wall (thin on X)
+                vertType = ewVariant;
+            }
+
+            // Vertical planks span 2 blocks vertically: (px,py,pz) and (px,py+1,pz)
+            const py2 = py + 1;
+
+            const existing1 = this.world.getBlock(px, py, pz);
+            const existing2 = this.world.getBlock(px, py2, pz);
+            const canPlace1 = this.isReplaceableAt(px, py, pz) || (ALL_SINGLE_VERTS.has(existing1) && VERT_SINGLE_TO_DOUBLE[existing1]);
+            const canPlace2 = this.isReplaceableAt(px, py2, pz) || (ALL_SINGLE_VERTS.has(existing2) && VERT_SINGLE_TO_DOUBLE[existing2]);
+
+            if (!canPlace1 || !canPlace2) return;
+            if (this.isCellInsidePlayer(px, py, pz) || this.isCellInsidePlayer(px, py2, pz)) return;
+
+            const type1 = ALL_SINGLE_VERTS.has(existing1) ? VERT_SINGLE_TO_DOUBLE[existing1] : vertType;
+            const type2 = ALL_SINGLE_VERTS.has(existing2) ? VERT_SINGLE_TO_DOUBLE[existing2] : vertType;
+
+            this.world.setBlock(px, py, pz, type1);
+            this.world.setBlock(px, py2, pz, type2);
+            this.inventory.useHeldItem();
+            if (this.onBlockPlace) {
+                this.onBlockPlace(px, py, pz, type1, held);
+                this.onBlockPlace(px, py2, pz, type2, held);
+            }
+            return;
+        }
+
         // When crouching, allow placement at foot level (Minecraft bridging)
         if (this.isCellInsidePlayer(px, py, pz)) {
             if (!this._isCrouching) return;
@@ -1021,7 +1424,7 @@ export class Player {
 
         this.world.setBlock(px, py, pz, held.id);
         this.inventory.useHeldItem();
-        if (this.onBlockPlace) this.onBlockPlace(px, py, pz, held.id);
+        if (this.onBlockPlace) this.onBlockPlace(px, py, pz, held.id, held);
     }
 
     /** Simple AABB collision against world blocks (water = non-solid) */
@@ -1217,7 +1620,7 @@ export class Player {
             Math.floor(this.position.y - 0.5),
             Math.floor(this.position.z)
         );
-        if (portalBlock === BlockType.NETHER_PORTAL) {
+        if (portalBlock === BlockType.PORTAL) {
             if (!this._portalTimer) this._portalTimer = 0;
             this._portalTimer += dt;
             if (this._portalTimer > 3.0 && this.onPortalTravel) {
@@ -1328,7 +1731,9 @@ export class Player {
         // ——— Crouch edge guard ———
         // Minecraft-style: when crouching on placed blocks, don't let the player
         // move to a position that has no placed block under any hitbox corner.
-        const crouchGuard = isCrouching && this.onGround && this._isOnPlacedBlock();
+        // Use direct support probing (not onGround) to avoid one-frame flicker
+        // while bridging at edges.
+        const crouchGuard = isCrouching && this._hasPlacedBlockBelow(this.position.x, this.position.z, currentHeight);
 
         if (attemptedCombinedMove && !this.collides(newX, this.position.y, newZ)) {
             if (crouchGuard && !this._hasPlacedBlockBelow(newX, newZ, currentHeight)) {
@@ -1456,23 +1861,176 @@ export class Player {
         const euler = new THREE.Euler(this.rotation.pitch, this.rotation.yaw, 0, 'YXZ');
         this.camera.quaternion.setFromEuler(euler);
 
-        const target = this.getTargetBlock() || this.getTargetVoxel();
-        if (target) {
-            if (target.micro) {
-                const size = MICRO_UNIT * 1.05;
-                this.highlightBox.scale.set(size, size, size);
-                this.highlightBox.position.set(
-                    Math.floor(target.hitPoint.x / MICRO_UNIT) * MICRO_UNIT + MICRO_UNIT * 0.5,
-                    Math.floor(target.hitPoint.y / MICRO_UNIT) * MICRO_UNIT + MICRO_UNIT * 0.5,
-                    Math.floor(target.hitPoint.z / MICRO_UNIT) * MICRO_UNIT + MICRO_UNIT * 0.5,
-                );
-            } else {
-                this.highlightBox.scale.set(1, 1, 1);
-                this.highlightBox.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
-            }
+        const nodeTarget = this.getTargetNatureNode();
+        // Check if holding a plank type — if so, hide the highlight box
+        // (the green placement preview is shown instead)
+        const heldItem = this.inventory.getHeldItem();
+        const PLANK_IDS = new Set([
+            BlockType.PLANK_BEAM_NS, BlockType.PLANK_BEAM_EW,
+            BlockType.BIRCH_PLANK_BEAM_NS, BlockType.BIRCH_PLANK_BEAM_EW,
+            BlockType.SPRUCE_PLANK_BEAM_NS, BlockType.SPRUCE_PLANK_BEAM_EW,
+            BlockType.VERT_PLANK_NS, BlockType.VERT_PLANK_EW,
+            BlockType.BIRCH_VERT_PLANK_NS, BlockType.BIRCH_VERT_PLANK_EW,
+            BlockType.SPRUCE_VERT_PLANK_NS, BlockType.SPRUCE_VERT_PLANK_EW,
+        ]);
+        const holdingPlank = heldItem && PLANK_IDS.has(heldItem.id);
+
+        if (holdingPlank) {
+            this.highlightBox.visible = false;
+        } else if (nodeTarget) {
+            const size = Math.max(0.9, (nodeTarget.radius || 0.45) * 2);
+            this.highlightBox.scale.set(size, size, size);
+            this.highlightBox.position.set(nodeTarget.x, nodeTarget.y, nodeTarget.z);
             this.highlightBox.visible = true;
         } else {
-            this.highlightBox.visible = false;
+            const target = this.getTargetBlock() || this.getTargetVoxel();
+            if (target) {
+                if (target.micro) {
+                    const size = MICRO_UNIT * 1.05;
+                    this.highlightBox.scale.set(size, size, size);
+                    this.highlightBox.position.set(
+                        Math.floor(target.hitPoint.x / MICRO_UNIT) * MICRO_UNIT + MICRO_UNIT * 0.5,
+                        Math.floor(target.hitPoint.y / MICRO_UNIT) * MICRO_UNIT + MICRO_UNIT * 0.5,
+                        Math.floor(target.hitPoint.z / MICRO_UNIT) * MICRO_UNIT + MICRO_UNIT * 0.5,
+                    );
+                } else {
+                    this.highlightBox.scale.set(1, 1, 1);
+                    this.highlightBox.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
+                }
+                this.highlightBox.visible = true;
+            } else {
+                this.highlightBox.visible = false;
+            }
+        }
+
+        // ——— Placement preview for planks ———
+        this._updatePlacementPreview();
+    }
+
+    _updatePlacementPreview() {
+        const held = this.inventory.getHeldItem();
+        if (!held) { this.placementPreview.visible = false; return; }
+
+        const HORIZ_BEAMS = new Set([
+            BlockType.PLANK_BEAM_NS, BlockType.PLANK_BEAM_EW,
+            BlockType.BIRCH_PLANK_BEAM_NS, BlockType.BIRCH_PLANK_BEAM_EW,
+            BlockType.SPRUCE_PLANK_BEAM_NS, BlockType.SPRUCE_PLANK_BEAM_EW,
+        ]);
+        const VERT_PLANKS = new Set([
+            BlockType.VERT_PLANK_NS, BlockType.VERT_PLANK_EW,
+            BlockType.BIRCH_VERT_PLANK_NS, BlockType.BIRCH_VERT_PLANK_EW,
+            BlockType.SPRUCE_VERT_PLANK_NS, BlockType.SPRUCE_VERT_PLANK_EW,
+        ]);
+
+        const isHoriz = HORIZ_BEAMS.has(held.id);
+        const isVert = VERT_PLANKS.has(held.id);
+        if (!isHoriz && !isVert) { this.placementPreview.visible = false; return; }
+
+        const target = this.getTargetBlock();
+        if (!target) { this.placementPreview.visible = false; return; }
+
+        // Check if targeting an existing single beam/vert (upgrade scenario)
+        const ALL_SINGLE_BEAMS = new Set([...HORIZ_BEAMS]);
+        const ALL_SINGLE_VERTS = new Set([...VERT_PLANKS]);
+        const targetBlock = this.world.getBlock(target.x, target.y, target.z);
+
+        const forward = new THREE.Vector3();
+        this.camera.getWorldDirection(forward);
+
+        if (isHoriz) {
+            // Check for upgrade (clicking on existing single beam)
+            if (ALL_SINGLE_BEAMS.has(targetBlock)) {
+                // Show double preview at target + companion
+                const BEAM_NS_TYPES = new Set([BlockType.PLANK_BEAM_NS, BlockType.BIRCH_PLANK_BEAM_NS, BlockType.SPRUCE_PLANK_BEAM_NS]);
+                const isNS = BEAM_NS_TYPES.has(targetBlock);
+                // Show full-width preview over the targeted block
+                const geo = isNS
+                    ? new THREE.BoxGeometry(1.01, 0.07, 1.01)
+                    : new THREE.BoxGeometry(1.01, 0.07, 1.01);
+                this.placementPreview.geometry.dispose();
+                this.placementPreview.geometry = geo;
+                this.placementPreview.position.set(
+                    target.x + 0.5,
+                    target.y + 0.03125,
+                    target.z + 0.5
+                );
+                this.placementPreview.visible = true;
+                return;
+            }
+
+            // Normal placement: show two-cell preview
+            if (!isSolid(target.block) && !ALL_SINGLE_BEAMS.has(target.block)) {
+                this.placementPreview.visible = false; return;
+            }
+            const px = target.x + target.nx;
+            const py = target.y + target.ny;
+            const pz = target.z + target.nz;
+
+            let dx = 0, dz = 0;
+            let isNSDir;
+            if (Math.abs(forward.x) > Math.abs(forward.z)) {
+                dx = forward.x >= 0 ? 1 : -1;
+                isNSDir = false; // EW
+            } else {
+                dz = forward.z >= 0 ? 1 : -1;
+                isNSDir = true; // NS
+            }
+
+            const px2 = px + dx, pz2 = pz + dz;
+            // Preview = two-cell span, half-width, thin
+            const geo = isNSDir
+                ? new THREE.BoxGeometry(0.51, 0.07, 2.01) // NS: half-wide X, 2 cells Z
+                : new THREE.BoxGeometry(2.01, 0.07, 0.51); // EW: 2 cells X, half-wide Z
+            this.placementPreview.geometry.dispose();
+            this.placementPreview.geometry = geo;
+            const cx = isNSDir ? (px + 0.25) : (px + dx * 0.5 + 0.5);
+            const cz = isNSDir ? (pz + dz * 0.5 + 0.5) : (pz + 0.25);
+            this.placementPreview.position.set(cx, py + 0.03125, cz);
+            this.placementPreview.visible = true;
+
+        } else {
+            // Vertical plank
+            if (ALL_SINGLE_VERTS.has(targetBlock)) {
+                // Upgrade preview
+                const VERT_NS_TYPES = new Set([BlockType.VERT_PLANK_NS, BlockType.BIRCH_VERT_PLANK_NS, BlockType.SPRUCE_VERT_PLANK_NS]);
+                const isNS = VERT_NS_TYPES.has(targetBlock);
+                const T = 0.07;
+                const geo = isNS
+                    ? new THREE.BoxGeometry(1.01, 1.01, T)
+                    : new THREE.BoxGeometry(T, 1.01, 1.01);
+                this.placementPreview.geometry.dispose();
+                this.placementPreview.geometry = geo;
+                const pz = isNS ? (target.z + T / 2) : (target.z + 0.5);
+                const px = isNS ? (target.x + 0.5) : (target.x + T / 2);
+                this.placementPreview.position.set(px, target.y + 0.5, pz);
+                this.placementPreview.visible = true;
+                return;
+            }
+
+            if (!isSolid(target.block) && !ALL_SINGLE_VERTS.has(target.block)) {
+                this.placementPreview.visible = false; return;
+            }
+            const px = target.x + target.nx;
+            const py = target.y + target.ny;
+            const pz = target.z + target.nz;
+
+            const T = 0.07;
+            let isNSDir;
+            if (Math.abs(forward.z) > Math.abs(forward.x)) {
+                isNSDir = true;
+            } else {
+                isNSDir = false;
+            }
+            // Preview = two-cell tall, half-width, thin
+            const geo = isNSDir
+                ? new THREE.BoxGeometry(0.51, 2.01, T) // NS: half X, 2 tall, thin Z
+                : new THREE.BoxGeometry(T, 2.01, 0.51); // EW: thin X, 2 tall, half Z
+            this.placementPreview.geometry.dispose();
+            this.placementPreview.geometry = geo;
+            const ppx = isNSDir ? (px + 0.25) : (px + T / 2);
+            const ppz = isNSDir ? (pz + T / 2) : (pz + 0.25);
+            this.placementPreview.position.set(ppx, py + 1.0, ppz);
+            this.placementPreview.visible = true;
         }
     }
 

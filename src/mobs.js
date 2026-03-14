@@ -223,6 +223,7 @@ export class MobManager {
         const mob = new Mob(type, x, y, z);
         this.scene.add(mob.mesh);
         this.mobs.push(mob);
+        return mob;
     }
 
     spawnVillager(x, y, z, homeX, homeZ) {

@@ -20,8 +20,36 @@ const SPECIAL_BLOCKS = new Set([
     BlockType.TORCH, BlockType.BED, BlockType.FIRE, BlockType.PORTAL,
     BlockType.LADDER, BlockType.CACTUS, BlockType.OAK_SLAB, BlockType.COBBLE_SLAB,
     BlockType.ENCHANTING_TABLE, BlockType.DOOR,
+    BlockType.PLANK_BEAM_NS, BlockType.PLANK_BEAM_EW,
+    BlockType.BIRCH_PLANK_BEAM_NS, BlockType.BIRCH_PLANK_BEAM_EW,
+    BlockType.SPRUCE_PLANK_BEAM_NS, BlockType.SPRUCE_PLANK_BEAM_EW,
+    BlockType.PLANK_BEAM_NS_DOUBLE, BlockType.PLANK_BEAM_EW_DOUBLE,
+    BlockType.BIRCH_PLANK_BEAM_NS_DOUBLE, BlockType.BIRCH_PLANK_BEAM_EW_DOUBLE,
+    BlockType.SPRUCE_PLANK_BEAM_NS_DOUBLE, BlockType.SPRUCE_PLANK_BEAM_EW_DOUBLE,
+    // Vertical planks
+    BlockType.VERT_PLANK_NS, BlockType.VERT_PLANK_EW,
+    BlockType.BIRCH_VERT_PLANK_NS, BlockType.BIRCH_VERT_PLANK_EW,
+    BlockType.SPRUCE_VERT_PLANK_NS, BlockType.SPRUCE_VERT_PLANK_EW,
+    BlockType.VERT_PLANK_NS_DOUBLE, BlockType.VERT_PLANK_EW_DOUBLE,
+    BlockType.BIRCH_VERT_PLANK_NS_DOUBLE, BlockType.BIRCH_VERT_PLANK_EW_DOUBLE,
+    BlockType.SPRUCE_VERT_PLANK_NS_DOUBLE, BlockType.SPRUCE_VERT_PLANK_EW_DOUBLE,
     ...CROSS_BLOCKS,
 ]);
+
+// Beam orientation helpers (singles)
+const NS_BEAMS = new Set([BlockType.PLANK_BEAM_NS, BlockType.BIRCH_PLANK_BEAM_NS, BlockType.SPRUCE_PLANK_BEAM_NS]);
+const EW_BEAMS = new Set([BlockType.PLANK_BEAM_EW, BlockType.BIRCH_PLANK_BEAM_EW, BlockType.SPRUCE_PLANK_BEAM_EW]);
+// Double beam orientation helpers
+const NS_BEAMS_DOUBLE = new Set([BlockType.PLANK_BEAM_NS_DOUBLE, BlockType.BIRCH_PLANK_BEAM_NS_DOUBLE, BlockType.SPRUCE_PLANK_BEAM_NS_DOUBLE]);
+const EW_BEAMS_DOUBLE = new Set([BlockType.PLANK_BEAM_EW_DOUBLE, BlockType.BIRCH_PLANK_BEAM_EW_DOUBLE, BlockType.SPRUCE_PLANK_BEAM_EW_DOUBLE]);
+const ALL_BEAMS = new Set([...NS_BEAMS, ...EW_BEAMS, ...NS_BEAMS_DOUBLE, ...EW_BEAMS_DOUBLE]);
+
+// Vertical plank orientation helpers (wall panels)
+const VERT_NS = new Set([BlockType.VERT_PLANK_NS, BlockType.BIRCH_VERT_PLANK_NS, BlockType.SPRUCE_VERT_PLANK_NS]);
+const VERT_EW = new Set([BlockType.VERT_PLANK_EW, BlockType.BIRCH_VERT_PLANK_EW, BlockType.SPRUCE_VERT_PLANK_EW]);
+const VERT_NS_DOUBLE = new Set([BlockType.VERT_PLANK_NS_DOUBLE, BlockType.BIRCH_VERT_PLANK_NS_DOUBLE, BlockType.SPRUCE_VERT_PLANK_NS_DOUBLE]);
+const VERT_EW_DOUBLE = new Set([BlockType.VERT_PLANK_EW_DOUBLE, BlockType.BIRCH_VERT_PLANK_EW_DOUBLE, BlockType.SPRUCE_VERT_PLANK_EW_DOUBLE]);
+const ALL_VERT_PLANKS = new Set([...VERT_NS, ...VERT_EW, ...VERT_NS_DOUBLE, ...VERT_EW_DOUBLE]);
 
 export class Chunk {
     constructor(cx, cz) {
@@ -73,6 +101,8 @@ export class Chunk {
         const ladderPositions = [];
         const cactusPositions = [];
         const slabPositions = [];
+        const plankBeamPositions = [];
+        const vertPlankPositions = [];
 
         const worldX = this.cx * CHUNK_SIZE;
         const worldZ = this.cz * CHUNK_SIZE;
@@ -98,6 +128,12 @@ export class Chunk {
                     if (type === BlockType.PORTAL) { portalPositions.push([x, y, z]); continue; }
                     if (type === BlockType.LADDER) { ladderPositions.push([x, y, z]); continue; }
                     if (type === BlockType.CACTUS) { cactusPositions.push([x, y, z]); continue; }
+                    if (ALL_BEAMS.has(type)) {
+                        plankBeamPositions.push([x, y, z, type]); continue;
+                    }
+                    if (ALL_VERT_PLANKS.has(type)) {
+                        vertPlankPositions.push([x, y, z, type]); continue;
+                    }
                     if (type === BlockType.OAK_SLAB || type === BlockType.COBBLE_SLAB) {
                         slabPositions.push([x, y, z, type]); continue;
                     }
@@ -216,6 +252,12 @@ export class Chunk {
 
         // Slabs and enchanting table
         this.buildSlabs(group, slabPositions);
+
+        // Plank Beams (half-width connectable beams)
+        this.buildPlankBeams(group, plankBeamPositions, getBlockAtLocal);
+
+        // Vertical Planks (wall panels)
+        this.buildVerticalPlanks(group, vertPlankPositions);
 
         this.mesh = group;
         this.dirty = false;
@@ -463,6 +505,126 @@ export class Chunk {
             const m = new THREE.Mesh(geo, materials);
             m.position.set(x+0.5, y + h/2, z+0.5);
             group.add(m);
+        }
+    }
+
+    buildPlankBeams(group, positions, getBlockAtLocal) {
+        if (positions.length === 0) return;
+
+        // Plank beam: 2 blocks long, 1/2 block wide, 1/16 block tall (0.0625)
+        const H = 0.0625;
+        const geoNS = new THREE.BoxGeometry(0.5, H, 1);       // half-width on X, thin Y, full Z
+        const geoEW = new THREE.BoxGeometry(1, H, 0.5);       // full X, thin Y, half-width on Z
+        const geoNSDouble = new THREE.BoxGeometry(1, H, 1);   // full-width on X, thin Y, full Z
+        const geoEWDouble = new THREE.BoxGeometry(1, H, 1);   // full X, thin Y, full-width on Z
+
+        // Small bracket connector geometry (for perpendicular connections)
+        const bracketGeo = new THREE.BoxGeometry(0.10, 0.10, 0.10);
+        const bracketMat = new THREE.MeshLambertMaterial({ color: 0x6b4226 }); // dark wood peg
+
+        // Larger joint plate for T/L connections
+        const jointGeo = new THREE.BoxGeometry(0.16, H + 0.03, 0.16);
+        const jointMat = new THREE.MeshLambertMaterial({ color: 0x7a5530 });
+
+        for (const [x, y, z, type] of positions) {
+            const materials = getBlockMaterials(type);
+            if (!materials) continue;
+
+            const isDouble = NS_BEAMS_DOUBLE.has(type) || EW_BEAMS_DOUBLE.has(type);
+            const isNS = NS_BEAMS.has(type) || NS_BEAMS_DOUBLE.has(type);
+
+            if (isDouble) {
+                // Double = single solid full-width mesh (1 block × 2 blocks × 1/16)
+                const geo = isNS ? geoNSDouble : geoEWDouble;
+                const beam = new THREE.Mesh(geo, materials);
+                beam.position.set(x + 0.5, y + H / 2, z + 0.5);
+                group.add(beam);
+            } else {
+                // Single plank, left-aligned (1/2 block × 2 blocks × 1/16)
+                const geo = isNS ? geoNS : geoEW;
+                const beam = new THREE.Mesh(geo, materials);
+                const bx = isNS ? (x + 0.25) : (x + 0.5);
+                const bz = isNS ? (z + 0.5)  : (z + 0.25);
+                beam.position.set(bx, y + H / 2, bz);
+                group.add(beam);
+            }
+
+            // Check for perpendicular connections and add bracket/peg connectors
+            const neighborChecks = [
+                [1, 0, 0],  [-1, 0, 0],  [0, 0, 1],  [0, 0, -1],
+            ];
+
+            for (const [dx, dy, dz] of neighborChecks) {
+                const nx = x + dx, ny = y + dy, nz = z + dz;
+                const neighborType = getBlockAtLocal(nx, ny, nz);
+
+                const neighborIsPerp = isNS
+                    ? (EW_BEAMS.has(neighborType) || EW_BEAMS_DOUBLE.has(neighborType))
+                    : (NS_BEAMS.has(neighborType) || NS_BEAMS_DOUBLE.has(neighborType));
+                if (neighborIsPerp) {
+                    const joint = new THREE.Mesh(jointGeo, jointMat);
+                    joint.position.set(
+                        x + 0.5 + dx * 0.35,
+                        y + H / 2,
+                        z + 0.5 + dz * 0.35
+                    );
+                    group.add(joint);
+                }
+            }
+
+            // Check for beam directly above or below (stacking support posts)
+            const aboveType = getBlockAtLocal(x, y + 1, z);
+            const belowType = getBlockAtLocal(x, y - 1, z);
+            if (ALL_BEAMS.has(aboveType)) {
+                const peg = new THREE.Mesh(bracketGeo, bracketMat);
+                peg.position.set(x + 0.5, y + H + 0.04, z + 0.5);
+                group.add(peg);
+            }
+            if (ALL_BEAMS.has(belowType)) {
+                const peg = new THREE.Mesh(bracketGeo, bracketMat);
+                peg.position.set(x + 0.5, y - 0.04, z + 0.5);
+                group.add(peg);
+            }
+        }
+    }
+
+    buildVerticalPlanks(group, positions) {
+        if (positions.length === 0) return;
+
+        const T = 0.0625; // 1/16 thickness
+        // Single geometries: half-width, full height, thin
+        // NS: wall faces N/S (thin on Z), half-width on X
+        const geoNS = new THREE.BoxGeometry(0.5, 1, T);
+        // EW: wall faces E/W (thin on X), half-width on Z
+        const geoEW = new THREE.BoxGeometry(T, 1, 0.5);
+        // Double geometries: full-width
+        const geoNSDouble = new THREE.BoxGeometry(1, 1, T);
+        const geoEWDouble = new THREE.BoxGeometry(T, 1, 1);
+
+        for (const [x, y, z, type] of positions) {
+            const materials = getBlockMaterials(type);
+            if (!materials) continue;
+
+            const isDouble = VERT_NS_DOUBLE.has(type) || VERT_EW_DOUBLE.has(type);
+            const isNS = VERT_NS.has(type) || VERT_NS_DOUBLE.has(type);
+
+            if (isDouble) {
+                const geo = isNS ? geoNSDouble : geoEWDouble;
+                const mesh = new THREE.Mesh(geo, materials);
+                // Flush to edge on thin axis: NS → z+T/2, EW → x+T/2
+                const px = isNS ? (x + 0.5) : (x + T / 2);
+                const pz = isNS ? (z + T / 2) : (z + 0.5);
+                mesh.position.set(px, y + 0.5, pz);
+                group.add(mesh);
+            } else {
+                const geo = isNS ? geoNS : geoEW;
+                const mesh = new THREE.Mesh(geo, materials);
+                // Left-aligned on width + flush to edge on thin axis
+                const px = isNS ? (x + 0.25) : (x + T / 2);
+                const pz = isNS ? (z + T / 2) : (z + 0.25);
+                mesh.position.set(px, y + 0.5, pz);
+                group.add(mesh);
+            }
         }
     }
 }

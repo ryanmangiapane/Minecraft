@@ -8,11 +8,15 @@ import { SeededRandom, NATURE_CHUNK_SIZE } from './core.js';
 import { BiomeData, BiomeType } from './biomes.js';
 import { SimplexNoise } from '../noise.js';
 
-// Biomes where grass should not grow (sandy ground)
+// Biomes where grass should not grow (sandy/rocky ground)
 const NO_GRASS_BIOMES = new Set([
     BiomeType.BEACH,
     BiomeType.HOT_DESERT,
+    BiomeType.DESERT,
     BiomeType.SNOWY_PEAKS,
+    BiomeType.MOUNTAIN,
+    BiomeType.ALPINE,
+    BiomeType.TUNDRA,
 ]);
 
 // ─── Wind state (shared by every grass material) ────────────────────────────
@@ -146,9 +150,9 @@ export function buildGrass(cx, cz, getHeight, getBiomeAt, seed, lod = 0) {
 
     // LOD-based density settings
     const LOD_SETTINGS = [
-        { spacing: 0.050, maxCount: 40000 },  // LOD 0: near  — full density
-        { spacing: 0.13,  maxCount: 12000 },  // LOD 1: medium — ~1/7 density
-        { spacing: 0.30,  maxCount: 4000  },   // LOD 2: far   — ~1/36 density
+        { spacing: 0.075, maxCount: 20000 },  // LOD 0: near  — high density
+        { spacing: 0.18,  maxCount: 6000  },  // LOD 1: medium — ~1/6 density
+        { spacing: 0.35,  maxCount: 3000  },   // LOD 2: far   — sparse
     ];
     const { spacing, maxCount: MAX_GRASS_PER_CHUNK } = LOD_SETTINGS[Math.min(lod, 2)];
 
@@ -177,6 +181,8 @@ export function buildGrass(cx, cz, getHeight, getBiomeAt, seed, lod = 0) {
 
             const h = getHeight(wx, wz);
             if (h < 38) continue; // below water
+            // Suppress grass at high elevations (snowline)
+            if (h > 52) continue;
 
             const grassH = rng.range(bd.grassHeight[0], bd.grassHeight[1]);
             const rotY   = rng.range(0, Math.PI * 2);     // full random rotation
@@ -508,33 +514,49 @@ export function buildBushes(cx, cz, getHeight, getBiomeAt, seed) {
     return group;
 }
 
-// ─── Ferns & mushrooms (small detail objects) ───────────────────────────────
+// ─── Ferns & mushrooms (small detail objects) — batched via InstancedMesh ───
 let _fernGeo = null;
 function getFernGeo() {
     if (!_fernGeo) {
-        // Simple fern: two crossing planes
-        const shape = new THREE.PlaneGeometry(0.4, 0.3, 1, 1);
-        _fernGeo = shape;
+        _fernGeo = new THREE.PlaneGeometry(0.4, 0.3, 1, 1);
     }
     return _fernGeo;
+}
+
+let _mushStemGeo = null;
+function getMushStemGeo() {
+    if (!_mushStemGeo) _mushStemGeo = new THREE.CylinderGeometry(0.02, 0.025, 0.08, 5, 1);
+    return _mushStemGeo;
+}
+
+let _mushCapGeo = null;
+function getMushCapGeo() {
+    if (!_mushCapGeo) _mushCapGeo = new THREE.SphereGeometry(0.05, 6, 4, 0, Math.PI * 2, 0, Math.PI * 0.6);
+    return _mushCapGeo;
+}
+
+const _detailMats = new Map();
+function getDetailMat(color, doubleSide = false) {
+    const key = `${color}_${doubleSide}`;
+    if (!_detailMats.has(key)) {
+        _detailMats.set(key, new THREE.MeshLambertMaterial({
+            color,
+            side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+        }));
+    }
+    return _detailMats.get(key);
 }
 
 export function buildDetails(cx, cz, getHeight, getBiomeAt, seed) {
     const rng = new SeededRandom(seed ^ (cx * 33333333) ^ (cz * 77777777));
     const worldX = cx * NATURE_CHUNK_SIZE;
     const worldZ = cz * NATURE_CHUNK_SIZE;
-    const group = new THREE.Group();
-    group.name = `details_${cx}_${cz}`;
 
-    const fernMat = new THREE.MeshLambertMaterial({
-        color: 0x2a6a18,
-        side: THREE.DoubleSide,
-    });
-    const mushMat = new THREE.MeshLambertMaterial({ color: 0xc8a878 });
-    const mushCapMat = new THREE.MeshLambertMaterial({ color: 0xaa4422 });
-
-    const mushStem = new THREE.CylinderGeometry(0.02, 0.025, 0.08, 5, 1);
-    const mushCap = new THREE.SphereGeometry(0.05, 6, 4, 0, Math.PI * 2, 0, Math.PI * 0.6);
+    // Collect instance data instead of creating individual meshes
+    const fernInst = [];     // { x, y, z, rotY, s }
+    const mushStemInst = []; // { x, y, z }
+    const mushCapInst = [];  // { x, y, z, s }
+    const mossInst = [];     // { x, y, z, sx, sy, sz }
 
     const spacing = 1.2;
 
@@ -549,36 +571,92 @@ export function buildDetails(cx, cz, getHeight, getBiomeAt, seed) {
             const h = getHeight(wx, wz);
             if (h < 38) continue;
 
-            // Ferns
             if (bd.flowers && bd.flowers.includes('fern') && rng.chance(0.15)) {
-                const fern = new THREE.Mesh(getFernGeo(), fernMat);
-                fern.position.set(wx, h + 0.12, wz);
-                fern.rotation.y = rng.range(0, Math.PI * 2);
-                fern.scale.setScalar(rng.range(0.6, 1.3));
-                group.add(fern);
+                fernInst.push({ x: wx, y: h + 0.12, z: wz, rotY: rng.range(0, Math.PI * 2), s: rng.range(0.6, 1.3) });
             }
-
-            // Mushrooms
             if (bd.flowers && bd.flowers.includes('mushroom') && rng.chance(0.08)) {
-                const stem = new THREE.Mesh(mushStem, mushMat);
-                stem.position.set(wx, h + 0.04, wz);
-                group.add(stem);
-                const cap = new THREE.Mesh(mushCap, mushCapMat);
-                cap.position.set(wx, h + 0.09, wz);
-                cap.scale.setScalar(rng.range(0.7, 1.3));
-                group.add(cap);
+                const capS = rng.range(0.7, 1.3);
+                mushStemInst.push({ x: wx, y: h + 0.04, z: wz });
+                mushCapInst.push({ x: wx, y: h + 0.09, z: wz, s: capS });
             }
-
-            // Moss clumps
             if (bd.flowers && bd.flowers.includes('moss_clump') && rng.chance(0.1)) {
-                const moss = new THREE.Mesh(getBushGeo(), getBushMat(0x3a5a22));
-                moss.position.set(wx, h + 0.03, wz);
-                moss.scale.set(rng.range(0.1, 0.25), rng.range(0.03, 0.06), rng.range(0.1, 0.25));
-                group.add(moss);
+                mossInst.push({ x: wx, y: h + 0.03, z: wz, sx: rng.range(0.1, 0.25), sy: rng.range(0.03, 0.06), sz: rng.range(0.1, 0.25) });
             }
         }
     }
 
-    return group.children.length > 0 ? group : null;
+    const total = fernInst.length + mushStemInst.length + mushCapInst.length + mossInst.length;
+    if (total === 0) return null;
+
+    const group = new THREE.Group();
+    group.name = `details_${cx}_${cz}`;
+    const _m = new THREE.Matrix4();
+    const _p = new THREE.Vector3();
+    const _q = new THREE.Quaternion();
+    const _s = new THREE.Vector3();
+    const _e = new THREE.Euler();
+
+    // Ferns — single InstancedMesh
+    if (fernInst.length > 0) {
+        const mesh = new THREE.InstancedMesh(getFernGeo(), getDetailMat(0x2a6a18, true), fernInst.length);
+        for (let i = 0; i < fernInst.length; i++) {
+            const d = fernInst[i];
+            _p.set(d.x, d.y, d.z);
+            _e.set(0, d.rotY, 0); _q.setFromEuler(_e);
+            _s.setScalar(d.s);
+            _m.compose(_p, _q, _s);
+            mesh.setMatrixAt(i, _m);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingBox(); mesh.computeBoundingSphere();
+        group.add(mesh);
+    }
+
+    // Mushroom stems — single InstancedMesh
+    if (mushStemInst.length > 0) {
+        const mesh = new THREE.InstancedMesh(getMushStemGeo(), getDetailMat(0xc8a878), mushStemInst.length);
+        _q.identity();
+        for (let i = 0; i < mushStemInst.length; i++) {
+            const d = mushStemInst[i];
+            _p.set(d.x, d.y, d.z); _s.set(1, 1, 1);
+            _m.compose(_p, _q, _s);
+            mesh.setMatrixAt(i, _m);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingBox(); mesh.computeBoundingSphere();
+        group.add(mesh);
+    }
+
+    // Mushroom caps — single InstancedMesh
+    if (mushCapInst.length > 0) {
+        const mesh = new THREE.InstancedMesh(getMushCapGeo(), getDetailMat(0xaa4422), mushCapInst.length);
+        _q.identity();
+        for (let i = 0; i < mushCapInst.length; i++) {
+            const d = mushCapInst[i];
+            _p.set(d.x, d.y, d.z); _s.setScalar(d.s);
+            _m.compose(_p, _q, _s);
+            mesh.setMatrixAt(i, _m);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingBox(); mesh.computeBoundingSphere();
+        group.add(mesh);
+    }
+
+    // Moss clumps — single InstancedMesh
+    if (mossInst.length > 0) {
+        const mesh = new THREE.InstancedMesh(getBushGeo(), getBushMat(0x3a5a22), mossInst.length);
+        _q.identity();
+        for (let i = 0; i < mossInst.length; i++) {
+            const d = mossInst[i];
+            _p.set(d.x, d.y, d.z); _s.set(d.sx, d.sy, d.sz);
+            _m.compose(_p, _q, _s);
+            mesh.setMatrixAt(i, _m);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingBox(); mesh.computeBoundingSphere();
+        group.add(mesh);
+    }
+
+    return group;
 }
 

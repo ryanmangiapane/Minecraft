@@ -96,71 +96,95 @@ const RockColors = [
     0x7a6a5a, // mud rock
 ];
 
+// ─── Geometry merge helper for rocks ────────────────────────────────────────
+const _rV = new THREE.Vector3();
+const _rN = new THREE.Vector3();
+const _rM3 = new THREE.Matrix3();
+const _rObj = new THREE.Object3D();
+const _mergedRockMat = new THREE.MeshLambertMaterial({
+    color: 0xffffff,            // white base — all colour comes from baked vertex colours
+    flatShading: true,
+    vertexColors: true,
+});
+
+function mergeRockPieces(pieces) {
+    // pieces = [{geo, matrix, baseColor (THREE.Color)}]
+    let totalVerts = 0, totalIdx = 0;
+    for (const p of pieces) {
+        totalVerts += p.geo.getAttribute('position').count;
+        if (p.geo.index) totalIdx += p.geo.index.count;
+    }
+    const positions = new Float32Array(totalVerts * 3);
+    const normals   = new Float32Array(totalVerts * 3);
+    const colors    = new Float32Array(totalVerts * 3);
+    const indices   = totalIdx > 0 ? new Uint32Array(totalIdx) : null;
+
+    let vOff = 0, iOff = 0;
+    for (const p of pieces) {
+        const pos = p.geo.getAttribute('position');
+        const nor = p.geo.getAttribute('normal');
+        const col = p.geo.getAttribute('color');
+        const idx = p.geo.index;
+        _rM3.getNormalMatrix(p.matrix);
+        const vc = pos.count;
+        const br = p.baseColor.r, bg = p.baseColor.g, bb = p.baseColor.b;
+        for (let i = 0; i < vc; i++) {
+            _rV.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(p.matrix);
+            positions[(vOff + i) * 3]     = _rV.x;
+            positions[(vOff + i) * 3 + 1] = _rV.y;
+            positions[(vOff + i) * 3 + 2] = _rV.z;
+            _rN.set(nor.getX(i), nor.getY(i), nor.getZ(i)).applyMatrix3(_rM3).normalize();
+            normals[(vOff + i) * 3]     = _rN.x;
+            normals[(vOff + i) * 3 + 1] = _rN.y;
+            normals[(vOff + i) * 3 + 2] = _rN.z;
+            // Bake material base color × vertex color
+            if (col) {
+                colors[(vOff + i) * 3]     = col.getX(i) * br;
+                colors[(vOff + i) * 3 + 1] = col.getY(i) * bg;
+                colors[(vOff + i) * 3 + 2] = col.getZ(i) * bb;
+            } else {
+                colors[(vOff + i) * 3]     = br;
+                colors[(vOff + i) * 3 + 1] = bg;
+                colors[(vOff + i) * 3 + 2] = bb;
+            }
+        }
+        if (idx && indices) {
+            for (let i = 0; i < idx.count; i++) indices[iOff + i] = idx.getX(i) + vOff;
+            iOff += idx.count;
+        }
+        vOff += vc;
+        p.geo.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    merged.setAttribute('normal',   new THREE.BufferAttribute(normals,   3));
+    merged.setAttribute('color',    new THREE.BufferAttribute(colors,    3));
+    if (indices) merged.setIndex(new THREE.BufferAttribute(indices, 1));
+    return merged;
+}
+
 /**
  * Build rock meshes for a chunk.
- * Returns a THREE.Group containing individual rock Meshes.
+ * Returns a single merged THREE.Mesh (or null if no rocks).
  */
 export function buildRocks(cx, cz, getHeight, getBiomeAt, seed) {
-    const rng = new SeededRandom(seed ^ (cx * 48271) ^ (cz * 16807));
-    const worldX = cx * NATURE_CHUNK_SIZE;
-    const worldZ = cz * NATURE_CHUNK_SIZE;
-    const group = new THREE.Group();
-    group.name = `rocks_${cx}_${cz}`;
-
-    const spacing = 2.0;
-
-    for (let lx = 0; lx < NATURE_CHUNK_SIZE; lx += spacing) {
-        for (let lz = 0; lz < NATURE_CHUNK_SIZE; lz += spacing) {
-            const wx = worldX + lx + rng.range(-0.8, 0.8);
-            const wz = worldZ + lz + rng.range(-0.8, 0.8);
-            const biome = getBiomeAt(wx, wz);
-            const bd = BiomeData[biome];
-            if (!bd) continue;
-            if (!rng.chance(bd.rockDensity)) continue;
-
-            const h = getHeight(wx, wz);
-            if (h < 38) continue; // below water
-
-            // Determine rock size
-            const sizeClass = rng.next();
-            let radius;
-            if (sizeClass < 0.6) {
-                radius = rng.range(0.08, 0.2); // pebble
-            } else if (sizeClass < 0.9) {
-                radius = rng.range(0.3, 0.8); // stone
-            } else {
-                radius = rng.range(1.0, 2.5); // boulder
-            }
-
-            const color = rng.pick(RockColors);
-            const geo = makeDeformedRockGeo(rng, radius);
-            const mesh = new THREE.Mesh(geo, getRockMat(color));
-
-            // Sink into ground slightly
-            mesh.position.set(wx, h + radius * 0.3, wz);
-            mesh.rotation.set(rng.range(0, 0.4), rng.range(0, Math.PI * 2), rng.range(0, 0.3));
-            mesh.receiveShadow = true;
-            mesh.castShadow = true;
-
-            group.add(mesh);
-        }
-    }
-
-    return group.children.length > 0 ? group : null;
+    // All rocks (pebbles, stones, boulders) are now handled by
+    // mineableNodes.js so they can be individually mined.
+    // This function is kept for cliff rocks only.
+    return null;
 }
 
 /**
  * Build cliff/outcrop rocks for steep slopes.
- * Call this when terrain slope exceeds a threshold.
+ * Returns a single merged THREE.Mesh (or null if none).
  */
 export function buildCliffRocks(cx, cz, getHeight, getSlope, seed) {
     const rng = new SeededRandom(seed ^ (cx * 1234567) ^ (cz * 7654321));
     const worldX = cx * NATURE_CHUNK_SIZE;
     const worldZ = cz * NATURE_CHUNK_SIZE;
-    const group = new THREE.Group();
-    group.name = `cliffs_${cx}_${cz}`;
 
     const spacing = 1.5;
+    const pieces = [];
 
     for (let lx = 0; lx < NATURE_CHUNK_SIZE; lx += spacing) {
         for (let lz = 0; lz < NATURE_CHUNK_SIZE; lz += spacing) {
@@ -175,12 +199,20 @@ export function buildCliffRocks(cx, cz, getHeight, getSlope, seed) {
 
             const geo = makeDeformedRockGeo(rng, radius);
             const color = rng.pick([0x777766, 0x666655, 0x555544]);
-            const mesh = new THREE.Mesh(geo, getRockMat(color));
-            mesh.position.set(wx, h + radius * 0.2, wz);
-            mesh.rotation.set(rng.range(-0.3, 0.3), rng.range(0, Math.PI * 2), rng.range(-0.5, 0.5));
-            group.add(mesh);
+
+            _rObj.position.set(wx, h + radius * 0.2, wz);
+            _rObj.rotation.set(rng.range(-0.3, 0.3), rng.range(0, Math.PI * 2), rng.range(-0.5, 0.5));
+            _rObj.scale.set(1, 1, 1);
+            _rObj.updateMatrix();
+
+            pieces.push({ geo, matrix: _rObj.matrix.clone(), baseColor: new THREE.Color(color) });
         }
     }
 
-    return group.children.length > 0 ? group : null;
+    if (pieces.length === 0) return null;
+
+    const mergedGeo = mergeRockPieces(pieces);
+    const mesh = new THREE.Mesh(mergedGeo, _mergedRockMat);
+    mesh.name = `cliffs_${cx}_${cz}`;
+    return mesh;
 }

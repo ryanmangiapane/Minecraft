@@ -3,7 +3,8 @@
  * Items bob up and down, spin, and get picked up by the player.
  */
 import * as THREE from 'three';
-import { BlockType, BlockData, ItemData, getItemColor, isPlaceable, isSolid } from './blocks.js';
+import { BlockType, ItemType, BlockData, ItemData, getItemColor, isPlaceable, isSolid } from './blocks.js';
+import { getItemResourceConversion } from './resources.js';
 
 const PICKUP_RANGE = 1.5;
 const PICKUP_DELAY = 0.5; // seconds before item can be picked up
@@ -35,6 +36,17 @@ export class DroppedItemManager {
         const item = new DroppedItem(id, count, x, y, z);
         this.scene.add(item.mesh);
         this.items.push(item);
+        return item;
+    }
+
+    /**
+     * Spawn a dropped item with a custom mesh (e.g. cylindrical log).
+     */
+    spawnCustom(id, count, x, y, z, customMeshGroup) {
+        const item = new DroppedItem(id, count, x, y, z, customMeshGroup);
+        this.scene.add(item.mesh);
+        this.items.push(item);
+        return item;
     }
 
     /**
@@ -79,15 +91,29 @@ export class DroppedItemManager {
             }
 
             if (dist < 0.8) {
-                const remaining = inventory.addItem(item.id, item.count);
-                if (remaining < item.count) {
-                    pickedUp.push({ id: item.id, count: item.count - remaining });
-                    if (remaining <= 0) {
-                        this.scene.remove(item.mesh);
-                        item.dispose();
-                        this.items.splice(i, 1);
-                    } else {
-                        item.count = remaining;
+                // Check if this item should convert to a resource
+                const resConv = getItemResourceConversion(item.id);
+                if (resConv && inventory.addResource) {
+                    const amount = item.count * resConv.multiplier;
+                    inventory.addResource(resConv.resource, amount);
+                    const pickup = { id: item.id, count: item.count, _resource: resConv.resource, _amount: amount };
+                    pickedUp.push(pickup);
+                    this.scene.remove(item.mesh);
+                    item.dispose();
+                    this.items.splice(i, 1);
+                } else {
+                    const remaining = inventory.addItem(item.id, item.count);
+                    if (remaining < item.count) {
+                        const pickup = { id: item.id, count: item.count - remaining };
+                        if (item.meta) pickup._logMeta = item.meta;
+                        pickedUp.push(pickup);
+                        if (remaining <= 0) {
+                            this.scene.remove(item.mesh);
+                            item.dispose();
+                            this.items.splice(i, 1);
+                        } else {
+                            item.count = remaining;
+                        }
                     }
                 }
             }
@@ -106,7 +132,7 @@ export class DroppedItemManager {
 }
 
 class DroppedItem {
-    constructor(id, count, x, y, z) {
+    constructor(id, count, x, y, z, customMeshGroup) {
         this.id = id;
         this.count = count;
         this.position = new THREE.Vector3(x, y, z);
@@ -118,9 +144,12 @@ class DroppedItem {
         this.age = 0;
         this.onGround = false;
 
-        // Build mesh
-        this.mesh = this.buildMesh();
+        // Build mesh (or use custom if provided)
+        this.mesh = customMeshGroup || this.buildMesh();
         this.mesh.position.copy(this.position);
+
+        // Optional metadata (used for LOG items to track bark colour/species)
+        this.meta = null;
     }
 
     buildMesh() {
@@ -147,7 +176,27 @@ class DroppedItem {
             return group;
         }
 
-        if (isPlaceable(this.id)) {
+        if (this.id === ItemType.LOG || this.id === ItemType.LOG_PIECE_LARGE || this.id === ItemType.LOG_PIECE_MEDIUM || this.id === ItemType.LOG_PIECE_SMALL) {
+            // LOG items use custom mesh provided at spawn; fallback generic cylinder
+            const size = this.id === ItemType.LOG_PIECE_LARGE ? 0.18 : this.id === ItemType.LOG_PIECE_MEDIUM ? 0.14 : this.id === ItemType.LOG_PIECE_SMALL ? 0.11 : 0.1;
+            const len = this.id === ItemType.LOG_PIECE_LARGE ? 0.34 : this.id === ItemType.LOG_PIECE_MEDIUM ? 0.28 : this.id === ItemType.LOG_PIECE_SMALL ? 0.22 : 0.24;
+            const geo = new THREE.CylinderGeometry(size, size * 1.1, len, 6, 1);
+            const mat = new THREE.MeshLambertMaterial({ color: 0x6b4226 });
+            const m = new THREE.Mesh(geo, mat);
+            m.rotation.z = Math.PI / 2;
+            group.add(m);
+        } else if (this.id === ItemType.FALLEN_TREE) {
+            // Miniature tree for dropped item
+            const trunkGeo = new THREE.CylinderGeometry(0.02, 0.03, 0.2, 5);
+            const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6b4226 });
+            const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+            group.add(trunk);
+            const canopyGeo = new THREE.ConeGeometry(0.09, 0.15, 5);
+            const canopyMat = new THREE.MeshLambertMaterial({ color: 0x4a8c3f });
+            const canopy = new THREE.Mesh(canopyGeo, canopyMat);
+            canopy.position.y = 0.12;
+            group.add(canopy);
+        } else if (isPlaceable(this.id)) {
             // Small block
             const data = BlockData[this.id];
             const geo = new THREE.BoxGeometry(0.2, 0.2, 0.2);

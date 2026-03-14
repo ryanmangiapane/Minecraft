@@ -1,138 +1,269 @@
 # Minecraft Clone
 
-A browser-based Minecraft clone built with Three.js and vanilla JavaScript. Features procedural world generation, survival mechanics, crafting, combat, and the Nether dimension — all running in the browser with no server required.
+A browser-based Minecraft-inspired survival sandbox built with **Three.js** and **vanilla JavaScript**.
 
-#### Video Demo: [URL HERE]
+The game features a **smooth procedural overworld**, **noise-carved cave systems**, survival mechanics, crafting, combat, and the **Nether dimension** — all running entirely **in the browser with no server required**.
 
-## How to Run
+## Video Demo
+[URL HERE]
+
+---
+
+# How to Run
 
 ```bash
 cd minecraft
 python3 -m http.server 8080
 ```
 
-Then open [http://localhost:8080](http://localhost:8080) in your browser.
+Then open:
 
-## Experimental Microvoxel Sandbox Layer
+http://localhost:8080
 
-The project now includes a **native micro-terrain overworld** with sparse edit overlays.
+No build tools or server frameworks are required.
 
-- overworld terrain now renders as micro-cell chunks instead of meter-scale terrain cubes
-- each legacy meter-scale block volume is represented at **16×16×16** micro-cell resolution
-- coarse chunks are now mainly reserved for explicit placed blocks and special structures
-- shovels scoop loose material volumetrically
-- pickaxes fracture rock volumetrically
-- axes clear connected wood clusters
-- scooped loose material can be dumped back into the world as piles
+---
+
+# Core Rendering Design Constraint
+
+⚠️ Important for contributors and AI tools.
+
+This project **does NOT use voxel terrain for the world surface or caves**.
+
+Although the gameplay includes Minecraft-style mechanics, the terrain engine is **smooth mesh-based**.
+
+### Rules
+
+- Terrain uses **heightmap mesh generation**, not cube blocks
+- Caves are carved from a **3D noise density field**
+- Cave surfaces are extracted using **Marching Cubes**
+- Terrain and caves must remain **smooth and organic**
+- No visible cube faces should appear in cave geometry
+
+Any modifications to world generation must **preserve this smooth terrain pipeline**.
+
+---
+
+# World Generation Pipeline
+
+The world generation system uses two complementary pipelines.
+
+## Overworld Terrain
+
+```
+Noise Layers
+   ↓
+Heightmap Generation
+   ↓
+Smooth Terrain Mesh
+   ↓
+Chunk Rendering
+```
+
+Key files:
+
+```
+src/nature/terrain.js
+src/nature/biomes.js
+src/nature/NatureRenderer.js
+```
+
+---
+
+## Cave Generation
+
+```
+3D Noise Field
+   ↓
+Density Sampling
+   ↓
+Isosurface Extraction (Marching Cubes)
+   ↓
+Smooth Cave Mesh
+```
+
+Key files:
+
+```
+src/nature/caves.js
+src/nature/marchingCubes.js
+src/nature/caveEntrances.js
+```
+
+Caves are generated independently from block terrain and blended into the overworld mesh.
+
+---
+
+# Terrain & Cave Pipeline (Current)
+
+The game currently uses a **smooth surface + smooth underground rendering pipeline**:
+
+- overworld terrain is generated as a smooth heightmap mesh per chunk (`src/nature/terrain.js`)
+- caves are carved from a 3D density field and meshed as smooth isosurfaces (`src/nature/caves.js`)
+- cave surfaces are extracted with Marching Cubes (`src/nature/marchingCubes.js`)
+- cave entrances and long tunnel funnels are blended into the terrain (`src/nature/caveEntrances.js`)
+- chunk-based streaming and cave visibility toggling are managed by `NatureRenderer` (`src/nature/NatureRenderer.js`)
+
+This keeps both the overworld and cave systems visually consistent with **smooth, organic terrain**.
 
 Design notes live in:
 
-- [docs/architecture_audit.md](docs/architecture_audit.md)
-- [docs/microvoxel_system.md](docs/microvoxel_system.md)
-- [docs/tool_interactions.md](docs/tool_interactions.md)
-- [docs/world_generation.md](docs/world_generation.md)
+- docs/architecture_audit.md
+- docs/microvoxel_system.md
+- docs/tool_interactions.md
+- docs/world_generation.md
 
-## Controls
+---
+
+# Controls
 
 | Input | Action |
-|-------|--------|
-| **W / A / S / D** | Move |
-| **Space** | Jump / Swim up / Climb ladder |
-| **Left Shift** | Sprint |
-| **E** | Open/close inventory |
-| **1–9** | Select hotbar slot |
-| **Scroll Wheel** | Cycle hotbar slot |
-| **Left Click (hold)** | Mine block / Attack mob |
-| **Right Click** | Place block / Interact / Eat food / Equip armor |
-| **Escape** | Close inventory |
+|------|------|
+| W / A / S / D | Move |
+| Space | Jump / Swim up / Climb ladder |
+| Left Shift | Sprint |
+| E | Open/close inventory |
+| 1–9 | Select hotbar slot |
+| Scroll Wheel | Cycle hotbar slot |
+| Left Click (hold) | Mine block / Attack mob |
+| Right Click | Place block / Interact / Eat food / Equip armor |
+| Escape | Close inventory |
 
 Right-clicking works contextually: it opens crafting tables, furnaces, and enchanting tables; toggles doors; lets you sleep in beds; eats held food; equips armor; uses buckets and flint & steel; or places blocks.
 
-## Features
+---
 
-### World Generation
-- **6 biomes** — Plains, Forest, Desert, Snowy, Rocky, and Swamp, each with unique terrain, vegetation, and surface blocks
-- **Caves and ravines** carved with 3D noise
-- **Ore distribution** — Coal, Iron, Gold, Diamond, Redstone, Lapis, and Emerald at realistic depth ranges
-- **Trees** — Oak, Birch, and Spruce with distinct shapes
-- **Villages** on plains with plank houses, stone floors, glass windows, doors, gravel paths, and wandering villagers
+# Features
+
+## World Generation
+
+- **6 biomes** — Plains, Forest, Desert, Snowy, Rocky, and Swamp
+- **Smooth overworld terrain** generated from layered procedural noise
+- **Smooth cave systems** carved from 3D noise density fields
+- **Ore distribution** — Coal, Iron, Gold, Diamond, Redstone, Lapis, Emerald
+- **Trees** — Oak, Birch, Spruce
+- **Villages** with houses, paths, doors, and villagers
 - **Underground lava pools** below y=10
 
-### Survival Mechanics
-- **Health** (20 HP) with regeneration when well-fed
-- **Hunger** system with saturation, starvation damage, and sprint drain
-- **Fall damage** after 3.5 blocks
-- **Lava and fire** damage with burn-over-time
-- **Armor** reduces damage (Leather, Iron, Gold, Diamond — 4 slots)
-- **Death and respawn** at bed or world spawn
+---
 
-### Crafting & Smelting
-- **2×2 crafting** in the inventory, **3×3** at a crafting table
-- **47 recipes** — tools, armor, building blocks, utilities, combat items
-- **Recipe Book** with search, categories, and auto-fill
-- **Furnace** smelting with fuel system — smelt ores, cook food, make glass and bricks
-- Drag-and-drop inventory with shift-click batch crafting
+## Survival Mechanics
 
-### Combat & Mobs
-- **Hostile mobs** (spawn at night, burn in daylight):
-  - **Zombie** — melee attacker, drops pork and rare iron
-  - **Skeleton** — ranged bow attacks, drops bones and arrows
-  - **Creeper** — explodes near the player, destroys blocks, drops gunpowder
-  - **Spider** — fast, unaffected by sunlight, drops string
-- **Passive mobs** (spawn during day):
-  - **Pig**, **Cow**, **Chicken** — drop food and leather/feathers
-  - **Villager** — wanders near village, drops emeralds
-- Knockback, hit flash, flee behavior, light-based spawn suppression near torches
+- Health (20 HP)
+- Hunger system with saturation
+- Fall damage after 3.5 blocks
+- Lava and fire damage
+- Armor damage reduction
+- Death and respawn at bed or world spawn
 
-### The Nether
-- Build a **4×5 obsidian portal frame**, light with flint and steel
-- Stand on the portal for 3 seconds to travel between dimensions
-- Netherrack terrain, lava oceans, soul sand, glowstone ceilings, nether gold ore
+---
 
-### Fluids
-- **Water** flows up to 4 blocks from source, with infinite water source creation
-- **Lava** flows similarly but slower
-- Buckets can pick up and place fluid sources
+## Crafting & Smelting
 
-### Visuals & Audio
-- **Day/night cycle** with sun, moon, dynamic lighting, and sky color transitions
-- **Dynamic torch lighting** with point lights
-- **Cave darkness** that deepens underground, reduced by nearby torches
-- **Procedural audio** — mining, eating, mob sounds, explosions, ambient noises via Web Audio API
-- First-person held item with walk bob, swing, and eat animations
+- 2×2 crafting in inventory
+- 3×3 crafting at crafting table
+- 47 recipes
+- Recipe Book with search
+- Furnace smelting with fuel
+- Drag-and-drop inventory
 
-### Other Systems
-- **XP and leveling** from mining ores and killing mobs
-- **Enchanting table** for spending lapis to gain XP
-- **TNT** — ignite to create explosions
-- **Beds** — sleep through night, set respawn point
-- **Ladders** — climbable
-- **Doors** — right-click to open/close
-- **Recipe Book** with category tabs and search filtering
-- **Debug overlay** showing FPS, coordinates, chunk count, and more
+---
 
-## Project Structure
+## Combat & Mobs
+
+Hostile mobs:
+
+- Zombie
+- Skeleton
+- Creeper
+- Spider
+
+Passive mobs:
+
+- Pig
+- Cow
+- Chicken
+- Villager
+
+Includes knockback, hit flash, flee behavior, and light-based spawn suppression.
+
+---
+
+## The Nether
+
+- Build a **4×5 obsidian portal frame**
+- Light with **flint and steel**
+- Stand inside for **3 seconds to travel**
+- Netherrack terrain, lava oceans, soul sand, glowstone ceilings
+
+---
+
+## Fluids
+
+- Water flows up to 4 blocks
+- Infinite water sources
+- Lava flows slower
+- Buckets can pick up and place fluids
+
+---
+
+## Visuals & Audio
+
+- Day/night cycle with sun and moon
+- Exponential distance fog
+- Dynamic torch lighting
+- Cave darkness system
+- Top-right survival HUD
+- Procedural audio using Web Audio API
+- First-person item animations
+
+---
+
+## Other Systems
+
+- XP and leveling
+- Enchanting table
+- TNT explosions
+- Beds and respawn points
+- Ladders
+- Doors
+- Recipe Book UI
+- Debug overlay (FPS, coordinates, chunk count)
+
+---
+
+# Project Structure
 
 ```
 minecraft/
-├── index.html          # Entry point — HTML, CSS, and UI layout
+├── index.html
 └── src/
-    ├── main.js         # Game loop, rendering, UI wiring, day/night, sound
-    ├── world.js        # Chunk management, terrain gen, biomes, villages, Nether, fluids
-    ├── chunk.js        # 16×128×16 chunk meshing with face culling
-    ├── player.js       # Camera, movement, physics, mining, block interaction
-    ├── blocks.js       # Block/item definitions, drops, recipes, armor, food, tools
-    ├── inventory.js    # Inventory, hotbar, armor slots, XP system
-    ├── crafting.js     # Crafting grid logic and recipe matching
-    ├── textures.js     # Procedural block textures (canvas-generated)
-    ├── mobs.js         # Mob AI, spawning, meshes, combat, drops
-    ├── entities.js     # Dropped item entities
-    └── noise.js        # SimplexNoise and FBM utilities
+    ├── main.js
+    ├── world.js
+    ├── chunk.js
+    ├── player.js
+    ├── blocks.js
+    ├── inventory.js
+    ├── crafting.js
+    ├── textures.js
+    ├── mobs.js
+    ├── entities.js
+    ├── noise.js
+    └── nature/
+        ├── NatureRenderer.js
+        ├── terrain.js
+        ├── caves.js
+        ├── marchingCubes.js
+        ├── caveEntrances.js
+        ├── biomes.js
+        └── caveBiomes.js
 ```
 
-## Technologies
+---
 
-- **Three.js** (r163) — 3D rendering
-- **Web Audio API** — Procedural sound effects
-- **ES Modules** — No build step, runs directly in the browser
-- **Canvas 2D** — Procedural texture generation
+# Technologies
+
+- Three.js (r163) — 3D rendering
+- Web Audio API — Procedural sound
+- ES Modules — No build step
+- Canvas 2D — Procedural textures

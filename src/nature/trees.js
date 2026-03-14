@@ -121,6 +121,65 @@ function makeBarkBranch(topRadius, bottomRadius, length, rng, sp) {
     return geo;
 }
 
+// ─── Geometry merge helper ──────────────────────────────────────────────────
+const _mergeV = new THREE.Vector3();
+const _mergeN = new THREE.Vector3();
+const _mergeMat3 = new THREE.Matrix3();
+/**
+ * Merge an array of {geo, matrix} into a single BufferGeometry.
+ * All geometries must have position, normal, and color attributes.
+ */
+function mergeBarks(pieces) {
+    let totalVerts = 0, totalIdx = 0;
+    for (const p of pieces) {
+        totalVerts += p.geo.getAttribute('position').count;
+        if (p.geo.index) totalIdx += p.geo.index.count;
+    }
+    const positions = new Float32Array(totalVerts * 3);
+    const normals   = new Float32Array(totalVerts * 3);
+    const colors    = new Float32Array(totalVerts * 3);
+    const indices   = totalIdx > 0 ? new Uint32Array(totalIdx) : null;
+
+    let vOff = 0, iOff = 0;
+    for (const p of pieces) {
+        const pos = p.geo.getAttribute('position');
+        const nor = p.geo.getAttribute('normal');
+        const col = p.geo.getAttribute('color');
+        const idx = p.geo.index;
+        _mergeMat3.getNormalMatrix(p.matrix);
+        const vc = pos.count;
+        for (let i = 0; i < vc; i++) {
+            _mergeV.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(p.matrix);
+            positions[(vOff + i) * 3]     = _mergeV.x;
+            positions[(vOff + i) * 3 + 1] = _mergeV.y;
+            positions[(vOff + i) * 3 + 2] = _mergeV.z;
+            _mergeN.set(nor.getX(i), nor.getY(i), nor.getZ(i)).applyMatrix3(_mergeMat3).normalize();
+            normals[(vOff + i) * 3]     = _mergeN.x;
+            normals[(vOff + i) * 3 + 1] = _mergeN.y;
+            normals[(vOff + i) * 3 + 2] = _mergeN.z;
+            if (col) {
+                colors[(vOff + i) * 3]     = col.getX(i);
+                colors[(vOff + i) * 3 + 1] = col.getY(i);
+                colors[(vOff + i) * 3 + 2] = col.getZ(i);
+            }
+        }
+        if (idx && indices) {
+            for (let i = 0; i < idx.count; i++) {
+                indices[iOff + i] = idx.getX(i) + vOff;
+            }
+            iOff += idx.count;
+        }
+        vOff += vc;
+        p.geo.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    merged.setAttribute('normal',   new THREE.BufferAttribute(normals,   3));
+    merged.setAttribute('color',    new THREE.BufferAttribute(colors,    3));
+    if (indices) merged.setIndex(new THREE.BufferAttribute(indices, 1));
+    return merged;
+}
+
 // ─── Species definitions ────────────────────────────────────────────────────
 export const TreeSpecies = {
     oak: {
@@ -448,9 +507,10 @@ export const TreeSpecies = {
 };
 
 // ─── Tree building ──────────────────────────────────────────────────────────
+const _tmpObj = new THREE.Object3D();
 /**
- * Build a tree as an InstancedMesh group.
- * Returns a THREE.Group with trunk/branch/leaf meshes.
+ * Build a tree with merged bark geometry for fewer draw calls.
+ * Returns a THREE.Group with a single merged bark mesh + leaf InstancedMesh.
  */
 export function buildTree(species, x, y, z, rng) {
     const sp = TreeSpecies[species];
@@ -466,28 +526,42 @@ export function buildTree(species, x, y, z, rng) {
         ? getLeafAssets(species, sp.leafType || 'broadleaf', sp.leafColors)
         : null;
 
+    // Collect bark geometry pieces with their transforms for later merge
+    const barkPieces = [];
+
+    // Helper: compute a Matrix4 from position + Euler rotation
+    function addBarkPiece(geo, px, py, pz, rotOrder, rx, ry, rz) {
+        _tmpObj.position.set(px, py, pz);
+        _tmpObj.rotation.order = rotOrder || 'XYZ';
+        _tmpObj.rotation.set(rx || 0, ry || 0, rz || 0);
+        _tmpObj.scale.set(1, 1, 1);
+        _tmpObj.updateMatrix();
+        barkPieces.push({ geo, matrix: _tmpObj.matrix.clone() });
+    }
+
+    // Helper: compute a Matrix4 from position + quaternion
+    function addBarkPieceQuat(geo, px, py, pz, quat) {
+        _tmpObj.position.set(px, py, pz);
+        _tmpObj.quaternion.copy(quat);
+        _tmpObj.scale.set(1, 1, 1);
+        _tmpObj.updateMatrix();
+        barkPieces.push({ geo, matrix: _tmpObj.matrix.clone() });
+    }
+
     // ── Trunk ──
     const radialSegs = 8;
     const heightSegs = 4;
     const trunkGeo = makeBarkTrunk(
-        trunkR * 0.6,  // top radius (tapered)
-        trunkR,         // bottom radius
-        height,
-        radialSegs, heightSegs,
-        rng, sp
+        trunkR * 0.6, trunkR, height,
+        radialSegs, heightSegs, rng, sp
     );
-    const trunk = new THREE.Mesh(trunkGeo, barkMat);
-    trunk.position.y = height * 0.5;
-    trunk.castShadow = true;
-    group.add(trunk);
 
     // Slight lean
     const leanX = rng.range(-0.04, 0.04);
     const leanZ = rng.range(-0.04, 0.04);
-    trunk.rotation.x = leanX;
-    trunk.rotation.z = leanZ;
+    addBarkPiece(trunkGeo, 0, height * 0.5, 0, 'XYZ', leanX, 0, leanZ);
 
-    // ── Root flare (for species that have it) ──
+    // ── Root flare ──
     if (sp.hasRoots) {
         const rootCount = rng.int(4, 7);
         for (let i = 0; i < rootCount; i++) {
@@ -495,39 +569,25 @@ export function buildTree(species, x, y, z, rng) {
             const rootLen = trunkR * rng.range(2.0, 4.0);
             const rootR = trunkR * rng.range(0.2, 0.4);
             const rootGeo = makeBarkBranch(rootR * 0.2, rootR, rootLen, rng, sp);
-            const root = new THREE.Mesh(rootGeo, barkMat);
 
-            // Position roots radiating outward from trunk base
             const outDist = trunkR * 0.7;
-            root.position.set(
-                Math.cos(angle) * outDist,
-                rootLen * 0.15,
-                Math.sin(angle) * outDist,
-            );
-            // Tilt roots outward and down
-            root.rotation.order = 'YXZ';
-            root.rotation.y = angle;
-            root.rotation.z = rng.range(0.6, 1.1) * (angle > Math.PI ? 1 : -1);
-            root.castShadow = true;
-            group.add(root);
+            const rpx = Math.cos(angle) * outDist;
+            const rpy = rootLen * 0.15;
+            const rpz = Math.sin(angle) * outDist;
+            const rrz = rng.range(0.6, 1.1) * (angle > Math.PI ? 1 : -1);
+            addBarkPiece(rootGeo, rpx, rpy, rpz, 'YXZ', 0, angle, rrz);
 
-            // Add small surface roots extending further out
             if (rng.chance(0.5)) {
                 const surfRootLen = rootLen * rng.range(0.5, 0.9);
                 const surfRootR = rootR * 0.3;
                 const surfGeo = makeBarkBranch(surfRootR * 0.2, surfRootR, surfRootLen, rng, sp);
-                const surfRoot = new THREE.Mesh(surfGeo, barkMat);
                 const surfAngle = angle + rng.range(-0.4, 0.4);
                 const surfDist = outDist + rootLen * 0.6;
-                surfRoot.position.set(
-                    Math.cos(surfAngle) * surfDist,
-                    surfRootLen * 0.05,
-                    Math.sin(surfAngle) * surfDist,
-                );
-                surfRoot.rotation.order = 'YXZ';
-                surfRoot.rotation.y = surfAngle;
-                surfRoot.rotation.z = rng.range(0.8, 1.3) * (surfAngle > Math.PI ? 1 : -1);
-                group.add(surfRoot);
+                const spx = Math.cos(surfAngle) * surfDist;
+                const spy = surfRootLen * 0.05;
+                const spz = Math.sin(surfAngle) * surfDist;
+                const srz = rng.range(0.8, 1.3) * (surfAngle > Math.PI ? 1 : -1);
+                addBarkPiece(surfGeo, spx, spy, spz, 'YXZ', 0, surfAngle, srz);
             }
         }
     }
@@ -535,7 +595,8 @@ export function buildTree(species, x, y, z, rng) {
     // ── Branches ──
     const branchCount = rng.int(sp.branchCount[0], sp.branchCount[1]);
     const branchStartFrac = sp.crownShape === 'conical' ? 0.25 : 0.45;
-    const branchTips = []; // collect for leaf placement
+    const branchTips = [];
+    const up = new THREE.Vector3(0, 1, 0);
 
     for (let b = 0; b < branchCount; b++) {
         const attachFrac = rng.range(branchStartFrac, 0.9);
@@ -545,35 +606,24 @@ export function buildTree(species, x, y, z, rng) {
         const branchLen = height * rng.range(sp.branchLenFrac[0], sp.branchLenFrac[1]);
         const branchR = trunkR * rng.range(0.15, 0.35);
 
-        // For conical trees, branch length decreases with height
         const conicalScale = sp.crownShape === 'conical' ? (1 - attachFrac) : 1;
         const adjustedLen = branchLen * conicalScale;
 
-        const branchGeo = makeBarkBranch(
-            branchR * 0.3, branchR, adjustedLen, rng, sp
-        );
-        const branch = new THREE.Mesh(branchGeo, barkMat);
+        const branchGeo = makeBarkBranch(branchR * 0.3, branchR, adjustedLen, rng, sp);
 
-        // Position at attachment point
         const dx = Math.cos(angle) * Math.sin(branchAngle);
         const dy = Math.cos(branchAngle);
         const dz = Math.sin(angle) * Math.sin(branchAngle);
 
-        branch.position.set(
+        const dir = new THREE.Vector3(dx, dy, dz).normalize();
+        const quat = new THREE.Quaternion().setFromUnitVectors(up, dir);
+        addBarkPieceQuat(branchGeo,
             dx * adjustedLen * 0.5,
             attachY + dy * adjustedLen * 0.5,
             dz * adjustedLen * 0.5,
+            quat
         );
 
-        // Orient along branch direction
-        const dir = new THREE.Vector3(dx, dy, dz).normalize();
-        const up = new THREE.Vector3(0, 1, 0);
-        const quat = new THREE.Quaternion().setFromUnitVectors(up, dir);
-        branch.setRotationFromQuaternion(quat);
-        branch.castShadow = true;
-        group.add(branch);
-
-        // Branch tip for leaf clusters
         branchTips.push({
             x: dx * adjustedLen,
             y: attachY + dy * adjustedLen,
@@ -589,23 +639,19 @@ export function buildTree(species, x, y, z, rng) {
             const subR = branchR * 0.4;
 
             const subGeo = makeBarkBranch(subR * 0.3, subR, subLen, rng, sp);
-            const subBranch = new THREE.Mesh(subGeo, barkMat);
 
             const sdx = Math.cos(subAngle) * Math.sin(subBranchAngle);
             const sdy = Math.cos(subBranchAngle);
             const sdz = Math.sin(subAngle) * Math.sin(subBranchAngle);
 
-            subBranch.position.set(
+            const subDir = new THREE.Vector3(sdx, sdy, sdz).normalize();
+            const subQuat = new THREE.Quaternion().setFromUnitVectors(up, subDir);
+            addBarkPieceQuat(subGeo,
                 dx * adjustedLen * 0.6 + sdx * subLen * 0.5,
                 attachY + dy * adjustedLen * 0.6 + sdy * subLen * 0.5,
                 dz * adjustedLen * 0.6 + sdz * subLen * 0.5,
+                subQuat
             );
-
-            const subDir = new THREE.Vector3(sdx, sdy, sdz).normalize();
-            subBranch.setRotationFromQuaternion(
-                new THREE.Quaternion().setFromUnitVectors(up, subDir)
-            );
-            group.add(subBranch);
 
             branchTips.push({
                 x: dx * adjustedLen * 0.6 + sdx * subLen,
@@ -614,6 +660,15 @@ export function buildTree(species, x, y, z, rng) {
                 radius: rng.range(sp.crownRadius[0] * 0.25, sp.crownRadius[1] * 0.4),
             });
         }
+    }
+
+    // ── Merge all bark into a single mesh ──
+    if (barkPieces.length > 0) {
+        const mergedGeo = mergeBarks(barkPieces);
+        const barkMesh = new THREE.Mesh(mergedGeo, barkMat);
+        barkMesh.castShadow = true;
+        barkMesh.userData.part = 'trunk';
+        group.add(barkMesh);
     }
 
     // ── Leaf clusters ──
@@ -850,6 +905,7 @@ function _buildLeaves(group, sp, speciesKey, leafAssets, height, trunkR, branchT
 
     leafMesh.instanceMatrix.needsUpdate = true;
     leafMesh.receiveShadow = true;
+    leafMesh.userData.part = 'leaves';
     // Compute bounds so Three.js can frustum-cull this tree's leaves
     leafMesh.computeBoundingBox();
     leafMesh.computeBoundingSphere();

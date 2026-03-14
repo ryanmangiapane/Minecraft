@@ -68,6 +68,35 @@ export const BlockType = {
     COBBLE_SLAB: 60,
     ENCHANTING_TABLE: 61,
     DOOR: 62,
+    PLANK_BEAM_NS: 63,    // Oak plank — North-South (half-width on X axis)
+    PLANK_BEAM_EW: 64,    // Oak plank — East-West (half-width on Z axis)
+    BIRCH_PLANKS: 65,
+    SPRUCE_PLANKS: 66,
+    BIRCH_PLANK_BEAM_NS: 67,
+    BIRCH_PLANK_BEAM_EW: 68,
+    SPRUCE_PLANK_BEAM_NS: 69,
+    SPRUCE_PLANK_BEAM_EW: 70,
+    // Double planks (two side-by-side in one cell)
+    PLANK_BEAM_NS_DOUBLE: 71,
+    PLANK_BEAM_EW_DOUBLE: 72,
+    BIRCH_PLANK_BEAM_NS_DOUBLE: 73,
+    BIRCH_PLANK_BEAM_EW_DOUBLE: 74,
+    SPRUCE_PLANK_BEAM_NS_DOUBLE: 75,
+    SPRUCE_PLANK_BEAM_EW_DOUBLE: 76,
+    // Vertical planks (wall panels) — NS: thin on Z, EW: thin on X
+    VERT_PLANK_NS: 77,
+    VERT_PLANK_EW: 78,
+    BIRCH_VERT_PLANK_NS: 79,
+    BIRCH_VERT_PLANK_EW: 80,
+    SPRUCE_VERT_PLANK_NS: 81,
+    SPRUCE_VERT_PLANK_EW: 82,
+    // Double vertical planks
+    VERT_PLANK_NS_DOUBLE: 83,
+    VERT_PLANK_EW_DOUBLE: 84,
+    BIRCH_VERT_PLANK_NS_DOUBLE: 85,
+    BIRCH_VERT_PLANK_EW_DOUBLE: 86,
+    SPRUCE_VERT_PLANK_NS_DOUBLE: 87,
+    SPRUCE_VERT_PLANK_EW_DOUBLE: 88,
 };
 
 export const ItemType = {
@@ -141,6 +170,12 @@ export const ItemType = {
     EMERALD: 164,
     REDSTONE: 165,
     LAPIS: 166,
+    // Nature log items (dropped from trees)
+    LOG: 200,
+    LOG_PIECE_LARGE: 201,
+    LOG_PIECE_MEDIUM: 202,
+    LOG_PIECE_SMALL: 203,
+    FALLEN_TREE: 204,
 };
 
 /* ---------- Block visual data (side/top/bottom colours) ---------- */
@@ -150,11 +185,11 @@ export const BlockData = {
     [BlockType.STONE]:    { name: 'Stone', side: 0x808080, top: 0x808080, bottom: 0x808080 },
     [BlockType.SAND]:     { name: 'Sand', side: 0xc2b280, top: 0xc2b280, bottom: 0xc2b280 },
     [BlockType.WATER]:    { name: 'Water', side: 0x3060ff, top: 0x3060ff, bottom: 0x3060ff },
-    [BlockType.WOOD]:     { name: 'Oak Log', side: 0x6b4226, top: 0x9e7e4e, bottom: 0x9e7e4e },
+    [BlockType.WOOD]:     { name: 'Oak Log', side: 0x4a2a10, top: 0xb8935a, bottom: 0xb8935a },
     [BlockType.LEAVES]:   { name: 'Oak Leaves', side: 0x2e6b1e, top: 0x3a8a24, bottom: 0x2e6b1e },
     [BlockType.SNOW]:     { name: 'Snow', side: 0xf0f0f0, top: 0xffffff, bottom: 0xe0e0e0 },
     [BlockType.BEDROCK]:  { name: 'Bedrock', side: 0x333333, top: 0x333333, bottom: 0x333333 },
-    [BlockType.PLANKS]:   { name: 'Oak Planks', side: 0xbc9862, top: 0xbc9862, bottom: 0xbc9862 },
+    [BlockType.PLANKS]:   { name: 'Oak Plank Block', side: 0xbc9862, top: 0xbc9862, bottom: 0xbc9862 },
     [BlockType.COBBLESTONE]: { name: 'Cobblestone', side: 0x7a7a7a, top: 0x7a7a7a, bottom: 0x7a7a7a },
     [BlockType.CRAFTING_TABLE]: { name: 'Crafting Table', side: 0x9e7e4e, top: 0xb8945f, bottom: 0xbc9862 },
     [BlockType.GLASS]:    { name: 'Glass', side: 0xc8e8ff, top: 0xc8e8ff, bottom: 0xc8e8ff },
@@ -200,13 +235,40 @@ export const BlockData = {
     [BlockType.WOOL_BLUE]:    { name: 'Blue Wool', side: 0x2040a0, top: 0x2040a0, bottom: 0x2040a0 },
     [BlockType.WOOL_GREEN]:   { name: 'Green Wool', side: 0x30802a, top: 0x30802a, bottom: 0x30802a },
     [BlockType.WOOL_YELLOW]:  { name: 'Yellow Wool', side: 0xc8b820, top: 0xc8b820, bottom: 0xc8b820 },
-    [BlockType.BIRCH_WOOD]:   { name: 'Birch Log', side: 0xd5c8a0, top: 0xb8a878, bottom: 0xb8a878 },
+    [BlockType.BIRCH_WOOD]:   { name: 'Birch Log', side: 0xd8d0b8, top: 0xc4ab78, bottom: 0xc4ab78 },
     [BlockType.BIRCH_LEAVES]: { name: 'Birch Leaves', side: 0x4a9930, top: 0x58ab3a, bottom: 0x4a9930 },
-    [BlockType.SPRUCE_WOOD]:  { name: 'Spruce Log', side: 0x3b2a14, top: 0x6b5030, bottom: 0x6b5030 },
+    [BlockType.SPRUCE_WOOD]:  { name: 'Spruce Log', side: 0x2a1a0a, top: 0x5a3a20, bottom: 0x5a3a20 },
     [BlockType.SPRUCE_LEAVES]:{ name: 'Spruce Leaves', side: 0x1a4a20, top: 0x2a5a2a, bottom: 0x1a4a20 },
     [BlockType.OAK_SLAB]:     { name: 'Oak Slab', side: 0xbc9862, top: 0xbc9862, bottom: 0xbc9862 },
     [BlockType.COBBLE_SLAB]:  { name: 'Cobblestone Slab', side: 0x7a7a7a, top: 0x7a7a7a, bottom: 0x7a7a7a },
     [BlockType.ENCHANTING_TABLE]: { name: 'Enchanting Table', side: 0x2a1a3a, top: 0x801010, bottom: 0x2a1a3a },
+    [BlockType.PLANK_BEAM_NS]: { name: 'Oak Plank', side: 0xbc9862, top: 0xbc9862, bottom: 0xbc9862 },
+    [BlockType.PLANK_BEAM_EW]: { name: 'Oak Plank', side: 0xbc9862, top: 0xbc9862, bottom: 0xbc9862 },
+    [BlockType.BIRCH_PLANKS]:  { name: 'Birch Plank Block', side: 0xd4c49a, top: 0xd4c49a, bottom: 0xd4c49a },
+    [BlockType.SPRUCE_PLANKS]: { name: 'Spruce Plank Block', side: 0x7a5a30, top: 0x7a5a30, bottom: 0x7a5a30 },
+    [BlockType.BIRCH_PLANK_BEAM_NS]: { name: 'Birch Plank', side: 0xd4c49a, top: 0xd4c49a, bottom: 0xd4c49a },
+    [BlockType.BIRCH_PLANK_BEAM_EW]: { name: 'Birch Plank', side: 0xd4c49a, top: 0xd4c49a, bottom: 0xd4c49a },
+    [BlockType.SPRUCE_PLANK_BEAM_NS]: { name: 'Spruce Plank', side: 0x7a5a30, top: 0x7a5a30, bottom: 0x7a5a30 },
+    [BlockType.SPRUCE_PLANK_BEAM_EW]: { name: 'Spruce Plank', side: 0x7a5a30, top: 0x7a5a30, bottom: 0x7a5a30 },
+    [BlockType.PLANK_BEAM_NS_DOUBLE]: { name: 'Oak Plank x2', side: 0xbc9862, top: 0xbc9862, bottom: 0xbc9862 },
+    [BlockType.PLANK_BEAM_EW_DOUBLE]: { name: 'Oak Plank x2', side: 0xbc9862, top: 0xbc9862, bottom: 0xbc9862 },
+    [BlockType.BIRCH_PLANK_BEAM_NS_DOUBLE]: { name: 'Birch Plank x2', side: 0xd4c49a, top: 0xd4c49a, bottom: 0xd4c49a },
+    [BlockType.BIRCH_PLANK_BEAM_EW_DOUBLE]: { name: 'Birch Plank x2', side: 0xd4c49a, top: 0xd4c49a, bottom: 0xd4c49a },
+    [BlockType.SPRUCE_PLANK_BEAM_NS_DOUBLE]: { name: 'Spruce Plank x2', side: 0x7a5a30, top: 0x7a5a30, bottom: 0x7a5a30 },
+    [BlockType.SPRUCE_PLANK_BEAM_EW_DOUBLE]: { name: 'Spruce Plank x2', side: 0x7a5a30, top: 0x7a5a30, bottom: 0x7a5a30 },
+    // Vertical planks
+    [BlockType.VERT_PLANK_NS]: { name: 'Oak Wall Plank', side: 0xbc9862, top: 0xbc9862, bottom: 0xbc9862 },
+    [BlockType.VERT_PLANK_EW]: { name: 'Oak Wall Plank', side: 0xbc9862, top: 0xbc9862, bottom: 0xbc9862 },
+    [BlockType.BIRCH_VERT_PLANK_NS]: { name: 'Birch Wall Plank', side: 0xd4c49a, top: 0xd4c49a, bottom: 0xd4c49a },
+    [BlockType.BIRCH_VERT_PLANK_EW]: { name: 'Birch Wall Plank', side: 0xd4c49a, top: 0xd4c49a, bottom: 0xd4c49a },
+    [BlockType.SPRUCE_VERT_PLANK_NS]: { name: 'Spruce Wall Plank', side: 0x7a5a30, top: 0x7a5a30, bottom: 0x7a5a30 },
+    [BlockType.SPRUCE_VERT_PLANK_EW]: { name: 'Spruce Wall Plank', side: 0x7a5a30, top: 0x7a5a30, bottom: 0x7a5a30 },
+    [BlockType.VERT_PLANK_NS_DOUBLE]: { name: 'Oak Wall Plank x2', side: 0xbc9862, top: 0xbc9862, bottom: 0xbc9862 },
+    [BlockType.VERT_PLANK_EW_DOUBLE]: { name: 'Oak Wall Plank x2', side: 0xbc9862, top: 0xbc9862, bottom: 0xbc9862 },
+    [BlockType.BIRCH_VERT_PLANK_NS_DOUBLE]: { name: 'Birch Wall Plank x2', side: 0xd4c49a, top: 0xd4c49a, bottom: 0xd4c49a },
+    [BlockType.BIRCH_VERT_PLANK_EW_DOUBLE]: { name: 'Birch Wall Plank x2', side: 0xd4c49a, top: 0xd4c49a, bottom: 0xd4c49a },
+    [BlockType.SPRUCE_VERT_PLANK_NS_DOUBLE]: { name: 'Spruce Wall Plank x2', side: 0x7a5a30, top: 0x7a5a30, bottom: 0x7a5a30 },
+    [BlockType.SPRUCE_VERT_PLANK_EW_DOUBLE]: { name: 'Spruce Wall Plank x2', side: 0x7a5a30, top: 0x7a5a30, bottom: 0x7a5a30 },
 };
 
 /* ---------- Block drops ---------- */
@@ -270,6 +332,33 @@ export const BlockDrops = {
     [BlockType.OAK_SLAB]:     [{ type: BlockType.OAK_SLAB, count: 1 }],
     [BlockType.COBBLE_SLAB]:  [{ type: BlockType.COBBLE_SLAB, count: 1 }],
     [BlockType.ENCHANTING_TABLE]: [{ type: BlockType.ENCHANTING_TABLE, count: 1 }],
+    [BlockType.PLANK_BEAM_NS]: [{ type: BlockType.PLANK_BEAM_NS, count: 1 }],
+    [BlockType.PLANK_BEAM_EW]: [{ type: BlockType.PLANK_BEAM_NS, count: 1 }],
+    [BlockType.BIRCH_PLANKS]:  [{ type: BlockType.BIRCH_PLANKS, count: 1 }],
+    [BlockType.SPRUCE_PLANKS]: [{ type: BlockType.SPRUCE_PLANKS, count: 1 }],
+    [BlockType.BIRCH_PLANK_BEAM_NS]: [{ type: BlockType.BIRCH_PLANK_BEAM_NS, count: 1 }],
+    [BlockType.BIRCH_PLANK_BEAM_EW]: [{ type: BlockType.BIRCH_PLANK_BEAM_NS, count: 1 }],
+    [BlockType.SPRUCE_PLANK_BEAM_NS]: [{ type: BlockType.SPRUCE_PLANK_BEAM_NS, count: 1 }],
+    [BlockType.SPRUCE_PLANK_BEAM_EW]: [{ type: BlockType.SPRUCE_PLANK_BEAM_NS, count: 1 }],
+    [BlockType.PLANK_BEAM_NS_DOUBLE]: [{ type: BlockType.PLANK_BEAM_NS, count: 2 }],
+    [BlockType.PLANK_BEAM_EW_DOUBLE]: [{ type: BlockType.PLANK_BEAM_NS, count: 2 }],
+    [BlockType.BIRCH_PLANK_BEAM_NS_DOUBLE]: [{ type: BlockType.BIRCH_PLANK_BEAM_NS, count: 2 }],
+    [BlockType.BIRCH_PLANK_BEAM_EW_DOUBLE]: [{ type: BlockType.BIRCH_PLANK_BEAM_NS, count: 2 }],
+    [BlockType.SPRUCE_PLANK_BEAM_NS_DOUBLE]: [{ type: BlockType.SPRUCE_PLANK_BEAM_NS, count: 2 }],
+    [BlockType.SPRUCE_PLANK_BEAM_EW_DOUBLE]: [{ type: BlockType.SPRUCE_PLANK_BEAM_NS, count: 2 }],
+    // Vertical planks
+    [BlockType.VERT_PLANK_NS]: [{ type: BlockType.VERT_PLANK_NS, count: 1 }],
+    [BlockType.VERT_PLANK_EW]: [{ type: BlockType.VERT_PLANK_NS, count: 1 }],
+    [BlockType.BIRCH_VERT_PLANK_NS]: [{ type: BlockType.BIRCH_VERT_PLANK_NS, count: 1 }],
+    [BlockType.BIRCH_VERT_PLANK_EW]: [{ type: BlockType.BIRCH_VERT_PLANK_NS, count: 1 }],
+    [BlockType.SPRUCE_VERT_PLANK_NS]: [{ type: BlockType.SPRUCE_VERT_PLANK_NS, count: 1 }],
+    [BlockType.SPRUCE_VERT_PLANK_EW]: [{ type: BlockType.SPRUCE_VERT_PLANK_NS, count: 1 }],
+    [BlockType.VERT_PLANK_NS_DOUBLE]: [{ type: BlockType.VERT_PLANK_NS, count: 2 }],
+    [BlockType.VERT_PLANK_EW_DOUBLE]: [{ type: BlockType.VERT_PLANK_NS, count: 2 }],
+    [BlockType.BIRCH_VERT_PLANK_NS_DOUBLE]: [{ type: BlockType.BIRCH_VERT_PLANK_NS, count: 2 }],
+    [BlockType.BIRCH_VERT_PLANK_EW_DOUBLE]: [{ type: BlockType.BIRCH_VERT_PLANK_NS, count: 2 }],
+    [BlockType.SPRUCE_VERT_PLANK_NS_DOUBLE]: [{ type: BlockType.SPRUCE_VERT_PLANK_NS, count: 2 }],
+    [BlockType.SPRUCE_VERT_PLANK_EW_DOUBLE]: [{ type: BlockType.SPRUCE_VERT_PLANK_NS, count: 2 }],
 };
 
 /* ---------- Block hardness (break time seconds) ---------- */
@@ -306,6 +395,20 @@ export const BlockHardness = {
     [BlockType.SPRUCE_WOOD]: 2.0, [BlockType.SPRUCE_LEAVES]: 0.2,
     [BlockType.OAK_SLAB]: 2.0, [BlockType.COBBLE_SLAB]: 2.0,
     [BlockType.ENCHANTING_TABLE]: 5.0,
+    [BlockType.PLANK_BEAM_NS]: 2.0, [BlockType.PLANK_BEAM_EW]: 2.0,
+    [BlockType.BIRCH_PLANKS]: 2.0, [BlockType.SPRUCE_PLANKS]: 2.0,
+    [BlockType.BIRCH_PLANK_BEAM_NS]: 2.0, [BlockType.BIRCH_PLANK_BEAM_EW]: 2.0,
+    [BlockType.SPRUCE_PLANK_BEAM_NS]: 2.0, [BlockType.SPRUCE_PLANK_BEAM_EW]: 2.0,
+    [BlockType.PLANK_BEAM_NS_DOUBLE]: 2.0, [BlockType.PLANK_BEAM_EW_DOUBLE]: 2.0,
+    [BlockType.BIRCH_PLANK_BEAM_NS_DOUBLE]: 2.0, [BlockType.BIRCH_PLANK_BEAM_EW_DOUBLE]: 2.0,
+    [BlockType.SPRUCE_PLANK_BEAM_NS_DOUBLE]: 2.0, [BlockType.SPRUCE_PLANK_BEAM_EW_DOUBLE]: 2.0,
+    // Vertical planks
+    [BlockType.VERT_PLANK_NS]: 2.0, [BlockType.VERT_PLANK_EW]: 2.0,
+    [BlockType.BIRCH_VERT_PLANK_NS]: 2.0, [BlockType.BIRCH_VERT_PLANK_EW]: 2.0,
+    [BlockType.SPRUCE_VERT_PLANK_NS]: 2.0, [BlockType.SPRUCE_VERT_PLANK_EW]: 2.0,
+    [BlockType.VERT_PLANK_NS_DOUBLE]: 2.0, [BlockType.VERT_PLANK_EW_DOUBLE]: 2.0,
+    [BlockType.BIRCH_VERT_PLANK_NS_DOUBLE]: 2.0, [BlockType.BIRCH_VERT_PLANK_EW_DOUBLE]: 2.0,
+    [BlockType.SPRUCE_VERT_PLANK_NS_DOUBLE]: 2.0, [BlockType.SPRUCE_VERT_PLANK_EW_DOUBLE]: 2.0,
 };
 
 /* ---------- Tool tiers and data ---------- */
@@ -378,6 +481,20 @@ export const FuelValues = {
     [BlockType.WOOL_WHITE]: 100, [BlockType.WOOL_RED]: 100,
     [BlockType.WOOL_BLUE]: 100, [BlockType.WOOL_GREEN]: 100,
     [BlockType.WOOL_YELLOW]: 100,
+    [BlockType.PLANK_BEAM_NS]: 300, [BlockType.PLANK_BEAM_EW]: 300,
+    [BlockType.BIRCH_PLANKS]: 300, [BlockType.SPRUCE_PLANKS]: 300,
+    [BlockType.BIRCH_PLANK_BEAM_NS]: 300, [BlockType.BIRCH_PLANK_BEAM_EW]: 300,
+    [BlockType.SPRUCE_PLANK_BEAM_NS]: 300, [BlockType.SPRUCE_PLANK_BEAM_EW]: 300,
+    [BlockType.PLANK_BEAM_NS_DOUBLE]: 300, [BlockType.PLANK_BEAM_EW_DOUBLE]: 300,
+    [BlockType.BIRCH_PLANK_BEAM_NS_DOUBLE]: 300, [BlockType.BIRCH_PLANK_BEAM_EW_DOUBLE]: 300,
+    [BlockType.SPRUCE_PLANK_BEAM_NS_DOUBLE]: 300, [BlockType.SPRUCE_PLANK_BEAM_EW_DOUBLE]: 300,
+    // Vertical planks
+    [BlockType.VERT_PLANK_NS]: 300, [BlockType.VERT_PLANK_EW]: 300,
+    [BlockType.BIRCH_VERT_PLANK_NS]: 300, [BlockType.BIRCH_VERT_PLANK_EW]: 300,
+    [BlockType.SPRUCE_VERT_PLANK_NS]: 300, [BlockType.SPRUCE_VERT_PLANK_EW]: 300,
+    [BlockType.VERT_PLANK_NS_DOUBLE]: 300, [BlockType.VERT_PLANK_EW_DOUBLE]: 300,
+    [BlockType.BIRCH_VERT_PLANK_NS_DOUBLE]: 300, [BlockType.BIRCH_VERT_PLANK_EW_DOUBLE]: 300,
+    [BlockType.SPRUCE_VERT_PLANK_NS_DOUBLE]: 300, [BlockType.SPRUCE_VERT_PLANK_EW_DOUBLE]: 300,
 };
 
 /* ---------- Armor system ---------- */
@@ -448,10 +565,24 @@ export function isLeaves(type) {
 
 export const FLAMMABLE = new Set([
     BlockType.WOOD, BlockType.BIRCH_WOOD, BlockType.SPRUCE_WOOD,
-    BlockType.PLANKS, BlockType.LEAVES, BlockType.BIRCH_LEAVES, BlockType.SPRUCE_LEAVES,
+    BlockType.PLANKS, BlockType.BIRCH_PLANKS, BlockType.SPRUCE_PLANKS,
+    BlockType.LEAVES, BlockType.BIRCH_LEAVES, BlockType.SPRUCE_LEAVES,
     BlockType.BOOKSHELF, BlockType.WOOL_WHITE, BlockType.WOOL_RED,
     BlockType.WOOL_BLUE, BlockType.WOOL_GREEN, BlockType.WOOL_YELLOW,
     BlockType.TALL_GRASS, BlockType.FLOWER_DANDELION, BlockType.FLOWER_ROSE,
+    BlockType.PLANK_BEAM_NS, BlockType.PLANK_BEAM_EW,
+    BlockType.BIRCH_PLANK_BEAM_NS, BlockType.BIRCH_PLANK_BEAM_EW,
+    BlockType.SPRUCE_PLANK_BEAM_NS, BlockType.SPRUCE_PLANK_BEAM_EW,
+    BlockType.PLANK_BEAM_NS_DOUBLE, BlockType.PLANK_BEAM_EW_DOUBLE,
+    BlockType.BIRCH_PLANK_BEAM_NS_DOUBLE, BlockType.BIRCH_PLANK_BEAM_EW_DOUBLE,
+    BlockType.SPRUCE_PLANK_BEAM_NS_DOUBLE, BlockType.SPRUCE_PLANK_BEAM_EW_DOUBLE,
+    // Vertical planks
+    BlockType.VERT_PLANK_NS, BlockType.VERT_PLANK_EW,
+    BlockType.BIRCH_VERT_PLANK_NS, BlockType.BIRCH_VERT_PLANK_EW,
+    BlockType.SPRUCE_VERT_PLANK_NS, BlockType.SPRUCE_VERT_PLANK_EW,
+    BlockType.VERT_PLANK_NS_DOUBLE, BlockType.VERT_PLANK_EW_DOUBLE,
+    BlockType.BIRCH_VERT_PLANK_NS_DOUBLE, BlockType.BIRCH_VERT_PLANK_EW_DOUBLE,
+    BlockType.SPRUCE_VERT_PLANK_NS_DOUBLE, BlockType.SPRUCE_VERT_PLANK_EW_DOUBLE,
 ]);
 
 export function isSolid(type) {
@@ -517,6 +648,11 @@ export const ItemData = {
     [ItemType.REDSTONE]:         { name: 'Redstone',           color: 0xcc0000 },
     [ItemType.LAPIS]:            { name: 'Lapis Lazuli',       color: 0x2244cc },
     [ItemType.LEATHER]:          { name: 'Leather',            color: 0x8a5a2a },
+    [ItemType.LOG]:              { name: 'Log',                color: 0x6b4226, placeable: true },
+    [ItemType.LOG_PIECE_LARGE]:  { name: 'Large Log Piece',    color: 0x6b4226, placeable: true },
+    [ItemType.LOG_PIECE_MEDIUM]: { name: 'Log Piece',          color: 0x6b4226, placeable: true },
+    [ItemType.LOG_PIECE_SMALL]:  { name: 'Small Log Piece',    color: 0x6b4226, placeable: true },
+    [ItemType.FALLEN_TREE]:      { name: 'Tree',               color: 0x4a8c3f, placeable: true },
     // Armor
     [ItemType.IRON_HELMET]:      { name: 'Iron Helmet',        color: 0xd8d8d8 },
     [ItemType.IRON_CHESTPLATE]:  { name: 'Iron Chestplate',    color: 0xd8d8d8 },
@@ -550,6 +686,13 @@ export function getItemColor(id) {
 }
 
 export function isPlaceable(id) {
+    if (
+        id === ItemType.LOG ||
+        id === ItemType.LOG_PIECE_LARGE ||
+        id === ItemType.LOG_PIECE_MEDIUM ||
+        id === ItemType.LOG_PIECE_SMALL ||
+        id === ItemType.FALLEN_TREE
+    ) return true;
     return id > 0 && id < 100 && BlockData[id] !== undefined && id !== BlockType.BEDROCK;
 }
 
@@ -572,7 +715,21 @@ const PICKAXE_BLOCKS = new Set([
 ]);
 const AXE_BLOCKS = new Set([
     BlockType.WOOD, BlockType.BIRCH_WOOD, BlockType.SPRUCE_WOOD,
-    BlockType.PLANKS, BlockType.CRAFTING_TABLE, BlockType.BOOKSHELF, BlockType.CHEST,
+    BlockType.PLANKS, BlockType.BIRCH_PLANKS, BlockType.SPRUCE_PLANKS,
+    BlockType.CRAFTING_TABLE, BlockType.BOOKSHELF, BlockType.CHEST,
+    BlockType.PLANK_BEAM_NS, BlockType.PLANK_BEAM_EW,
+    BlockType.BIRCH_PLANK_BEAM_NS, BlockType.BIRCH_PLANK_BEAM_EW,
+    BlockType.SPRUCE_PLANK_BEAM_NS, BlockType.SPRUCE_PLANK_BEAM_EW,
+    BlockType.PLANK_BEAM_NS_DOUBLE, BlockType.PLANK_BEAM_EW_DOUBLE,
+    BlockType.BIRCH_PLANK_BEAM_NS_DOUBLE, BlockType.BIRCH_PLANK_BEAM_EW_DOUBLE,
+    BlockType.SPRUCE_PLANK_BEAM_NS_DOUBLE, BlockType.SPRUCE_PLANK_BEAM_EW_DOUBLE,
+    // Vertical planks
+    BlockType.VERT_PLANK_NS, BlockType.VERT_PLANK_EW,
+    BlockType.BIRCH_VERT_PLANK_NS, BlockType.BIRCH_VERT_PLANK_EW,
+    BlockType.SPRUCE_VERT_PLANK_NS, BlockType.SPRUCE_VERT_PLANK_EW,
+    BlockType.VERT_PLANK_NS_DOUBLE, BlockType.VERT_PLANK_EW_DOUBLE,
+    BlockType.BIRCH_VERT_PLANK_NS_DOUBLE, BlockType.BIRCH_VERT_PLANK_EW_DOUBLE,
+    BlockType.SPRUCE_VERT_PLANK_NS_DOUBLE, BlockType.SPRUCE_VERT_PLANK_EW_DOUBLE,
 ]);
 const SHOVEL_BLOCKS = new Set([
     BlockType.GRASS, BlockType.DIRT, BlockType.SAND, BlockType.GRAVEL,

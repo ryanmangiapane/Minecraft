@@ -1,8 +1,12 @@
 /**
- * Inventory — manages player items across hotbar and backpack.
- * 9 hotbar slots + 27 backpack slots = 36 total (like Minecraft).
+ * Inventory — manages player items across hotbar and backpack,
+ * plus a Fortnite-style numeric resource system.
+ *
+ * Slots: 9 hotbar + 27 backpack = 36 total (holds tools, armor, food, special items).
+ * Resources: numeric quantities gathered from the world (wood, stone, iron, etc.).
  */
 import { getItemName, getItemColor, isPlaceable, isArmor, getArmorSlot, ArmorData } from './blocks.js';
+import { ResourceType, ResourceData } from './resources.js';
 
 export const HOTBAR_SIZE = 9;
 export const BACKPACK_SIZE = 27;
@@ -26,8 +30,68 @@ export class Inventory {
         this.xp = 0;
         this.level = 0;
 
+        /**
+         * Numeric resources — Fortnite-style counters.
+         * @type {Object<string, number>}
+         */
+        this.resources = {};
+        // Initialise all resource types to 0
+        for (const key of Object.values(ResourceType)) {
+            this.resources[key] = 0;
+        }
+
+        /** Pending resource gain popup queue: [{resource, amount, time}] */
+        this.resourceGainQueue = [];
+
         // Callbacks
         this.onChange = null;
+        this.onResourceChange = null;
+    }
+
+    /* ═══════════ Resource methods ═══════════ */
+
+    /** Add a numeric resource. Returns the new total. */
+    addResource(type, amount = 1) {
+        if (amount <= 0) return this.resources[type] || 0;
+        this.resources[type] = (this.resources[type] || 0) + amount;
+        this.resourceGainQueue.push({ resource: type, amount, time: performance.now() });
+        if (this.onResourceChange) this.onResourceChange(type, amount);
+        this._notify();
+        return this.resources[type];
+    }
+
+    /** Remove a numeric resource. Returns true if enough was available. */
+    removeResource(type, amount = 1) {
+        if ((this.resources[type] || 0) < amount) return false;
+        this.resources[type] -= amount;
+        if (this.onResourceChange) this.onResourceChange(type, -amount);
+        this._notify();
+        return true;
+    }
+
+    /** Get current amount of a resource. */
+    getResource(type) {
+        return this.resources[type] || 0;
+    }
+
+    /** Check if player has enough of multiple resources.
+     *  @param {Object<string, number>} cost — e.g. { wood: 10, stone: 5 }
+     */
+    hasResources(cost) {
+        for (const [res, amount] of Object.entries(cost)) {
+            if ((this.resources[res] || 0) < amount) return false;
+        }
+        return true;
+    }
+
+    /** Consume multiple resources at once. Returns true on success. */
+    consumeResources(cost) {
+        if (!this.hasResources(cost)) return false;
+        for (const [res, amount] of Object.entries(cost)) {
+            this.resources[res] -= amount;
+        }
+        this._notify();
+        return true;
     }
 
     /** Get the item in the currently selected hotbar slot */
@@ -43,14 +107,17 @@ export class Inventory {
 
     /**
      * Add an item to inventory. Returns the number that couldn't fit.
+     * @param {number} id
+     * @param {number} count
+     * @param {object|null} meta - optional metadata (e.g. { species, barkColor } for trees)
      */
-    addItem(id, count = 1) {
+    addItem(id, count = 1, meta = null) {
         let remaining = count;
 
-        // First pass: stack into existing slots with the same id
+        // First pass: stack into existing slots with the same id AND matching meta
         for (let i = 0; i < TOTAL_SLOTS && remaining > 0; i++) {
             const slot = this.slots[i];
-            if (slot && slot.id === id && slot.count < this.maxStack) {
+            if (slot && slot.id === id && slot.count < this.maxStack && this._metaMatch(slot.meta, meta)) {
                 const canAdd = Math.min(remaining, this.maxStack - slot.count);
                 slot.count += canAdd;
                 remaining -= canAdd;
@@ -61,13 +128,24 @@ export class Inventory {
         for (let i = 0; i < TOTAL_SLOTS && remaining > 0; i++) {
             if (!this.slots[i]) {
                 const canAdd = Math.min(remaining, this.maxStack);
-                this.slots[i] = { id, count: canAdd };
+                const slot = { id, count: canAdd };
+                if (meta) slot.meta = meta;
+                this.slots[i] = slot;
                 remaining -= canAdd;
             }
         }
 
         this._notify();
         return remaining;
+    }
+
+    /** Compare two meta objects for stacking compatibility */
+    _metaMatch(a, b) {
+        if (!a && !b) return true;
+        if (!a || !b) return false;
+        // For trees/logs: match by species
+        if (a.species !== undefined || b.species !== undefined) return a.species === b.species;
+        return JSON.stringify(a) === JSON.stringify(b);
     }
 
     /**
@@ -177,7 +255,7 @@ export class Inventory {
         if (!dst) {
             this.slots[to] = src;
             this.slots[from] = null;
-        } else if (dst.id === src.id && dst.count < this.maxStack) {
+        } else if (dst.id === src.id && this._metaMatch(dst.meta, src.meta) && dst.count < this.maxStack) {
             const canAdd = Math.min(src.count, this.maxStack - dst.count);
             dst.count += canAdd;
             src.count -= canAdd;

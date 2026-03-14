@@ -6,10 +6,12 @@ import { BlockType, ItemType } from './blocks.js';
 
 export const RECIPES = [
     // ---- Basic ----
-    { name: 'Planks', pattern: [[BlockType.WOOD]], result: { id: BlockType.PLANKS, count: 4 } },
-    { name: 'Birch Planks', pattern: [[BlockType.BIRCH_WOOD]], result: { id: BlockType.PLANKS, count: 4 } },
-    { name: 'Spruce Planks', pattern: [[BlockType.SPRUCE_WOOD]], result: { id: BlockType.PLANKS, count: 4 } },
+    { name: 'Oak Plank Block', pattern: [[BlockType.WOOD]], result: { id: BlockType.PLANKS, count: 4 } },
+    { name: 'Birch Plank Block', pattern: [[BlockType.BIRCH_WOOD]], result: { id: BlockType.BIRCH_PLANKS, count: 4 } },
+    { name: 'Spruce Plank Block', pattern: [[BlockType.SPRUCE_WOOD]], result: { id: BlockType.SPRUCE_PLANKS, count: 4 } },
     { name: 'Sticks', pattern: [[BlockType.PLANKS],[BlockType.PLANKS]], result: { id: ItemType.STICK, count: 4 } },
+    { name: 'Sticks (Birch)', pattern: [[BlockType.BIRCH_PLANKS],[BlockType.BIRCH_PLANKS]], result: { id: ItemType.STICK, count: 4 } },
+    { name: 'Sticks (Spruce)', pattern: [[BlockType.SPRUCE_PLANKS],[BlockType.SPRUCE_PLANKS]], result: { id: ItemType.STICK, count: 4 } },
     { name: 'Torch', pattern: [[ItemType.COAL],[ItemType.STICK]], result: { id: BlockType.TORCH, count: 4 } },
     { name: 'Crafting Table', pattern: [[BlockType.PLANKS,BlockType.PLANKS],[BlockType.PLANKS,BlockType.PLANKS]], result: { id: BlockType.CRAFTING_TABLE, count: 1 } },
 
@@ -88,6 +90,27 @@ export const RECIPES = [
     { name: 'TNT', pattern: [[BlockType.SAND,ItemType.GUNPOWDER,BlockType.SAND],[ItemType.GUNPOWDER,BlockType.SAND,ItemType.GUNPOWDER],[BlockType.SAND,ItemType.GUNPOWDER,BlockType.SAND]], result: { id: BlockType.TNT, count: 1 } },
     { name: 'Oak Slab', pattern: [[BlockType.PLANKS,BlockType.PLANKS,BlockType.PLANKS]], result: { id: BlockType.OAK_SLAB, count: 6 } },
     { name: 'Cobble Slab', pattern: [[BlockType.COBBLESTONE,BlockType.COBBLESTONE,BlockType.COBBLESTONE]], result: { id: BlockType.COBBLE_SLAB, count: 6 } },
+
+    // ---- Planks (beams) — long and skinny ----
+    { name: 'Oak Planks', pattern: [[BlockType.PLANKS,0,BlockType.PLANKS],[0,ItemType.STICK,0]], result: { id: BlockType.PLANK_BEAM_NS, count: 4 } },
+    { name: 'Birch Planks', pattern: [[BlockType.BIRCH_PLANKS,0,BlockType.BIRCH_PLANKS],[0,ItemType.STICK,0]], result: { id: BlockType.BIRCH_PLANK_BEAM_NS, count: 4 } },
+    { name: 'Spruce Planks', pattern: [[BlockType.SPRUCE_PLANKS,0,BlockType.SPRUCE_PLANKS],[0,ItemType.STICK,0]], result: { id: BlockType.SPRUCE_PLANK_BEAM_NS, count: 4 } },
+
+    // ---- Vertical Planks (wall panels) ----
+    { name: 'Oak Wall Plank', pattern: [[BlockType.PLANKS],[ItemType.STICK],[BlockType.PLANKS]], result: { id: BlockType.VERT_PLANK_NS, count: 4 } },
+    { name: 'Birch Wall Plank', pattern: [[BlockType.BIRCH_PLANKS],[ItemType.STICK],[BlockType.BIRCH_PLANKS]], result: { id: BlockType.BIRCH_VERT_PLANK_NS, count: 4 } },
+    { name: 'Spruce Wall Plank', pattern: [[BlockType.SPRUCE_PLANKS],[ItemType.STICK],[BlockType.SPRUCE_PLANKS]], result: { id: BlockType.SPRUCE_VERT_PLANK_NS, count: 4 } },
+
+    // ---- Compacting / Block Conversion ----
+    { name: 'Grass Block', shapeless: true, ingredients: [{ id: BlockType.DIRT, count: 1 },{ id: BlockType.TALL_GRASS, count: 1 }], result: { id: BlockType.GRASS, count: 1 } },
+    { name: 'Cobblestone', pattern: [[BlockType.GRAVEL,BlockType.GRAVEL],[BlockType.GRAVEL,BlockType.GRAVEL]], result: { id: BlockType.COBBLESTONE, count: 1 } },
+    { name: 'Snow Block', pattern: [[BlockType.SNOW,BlockType.SNOW],[BlockType.SNOW,BlockType.SNOW]], result: { id: BlockType.SNOW, count: 4 } },
+    { name: 'Moss Stone', pattern: [[BlockType.COBBLESTONE],[BlockType.LEAVES]], result: { id: BlockType.MOSS_STONE, count: 1 } },
+    { name: 'Wool Red', shapeless: true, ingredients: [{ id: BlockType.WOOL_WHITE, count: 1 },{ id: ItemType.REDSTONE, count: 1 }], result: { id: BlockType.WOOL_RED, count: 1 } },
+    { name: 'Wool Blue', shapeless: true, ingredients: [{ id: BlockType.WOOL_WHITE, count: 1 },{ id: ItemType.LAPIS, count: 1 }], result: { id: BlockType.WOOL_BLUE, count: 1 } },
+    { name: 'Wool Green', shapeless: true, ingredients: [{ id: BlockType.WOOL_WHITE, count: 1 },{ id: BlockType.CACTUS, count: 1 }], result: { id: BlockType.WOOL_GREEN, count: 1 } },
+    { name: 'Wool Yellow', shapeless: true, ingredients: [{ id: BlockType.WOOL_WHITE, count: 1 },{ id: BlockType.FLOWER_DANDELION, count: 1 }], result: { id: BlockType.WOOL_YELLOW, count: 1 } },
+    { name: 'Glowstone', pattern: [[BlockType.TORCH,BlockType.TORCH],[BlockType.TORCH,BlockType.TORCH]], result: { id: BlockType.GLOWSTONE, count: 1 } },
     { name: 'Jack o Lantern', pattern: [[BlockType.PUMPKIN],[BlockType.TORCH]], result: { id: BlockType.JACK_O_LANTERN, count: 1 } },
     { name: 'Wool White', pattern: [[ItemType.STRING,ItemType.STRING],[ItemType.STRING,ItemType.STRING]], result: { id: BlockType.WOOL_WHITE, count: 1 } },
 

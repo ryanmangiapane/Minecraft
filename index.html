@@ -52,6 +52,31 @@
             font-size: 18px;
             opacity: 0.8;
         }
+        #overlay-controls {
+            margin-top: 18px;
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            justify-content: center;
+        }
+        .overlay-btn {
+            border: 1px solid rgba(255,255,255,0.5);
+            background: rgba(0,0,0,0.35);
+            color: #fff;
+            padding: 8px 14px;
+            border-radius: 6px;
+            font-size: 14px;
+            cursor: pointer;
+        }
+        .overlay-btn:hover {
+            background: rgba(255,255,255,0.12);
+        }
+        #world-seed-display {
+            margin-top: 10px;
+            font-size: 12px;
+            opacity: 0.62;
+            letter-spacing: 0.4px;
+        }
 
         /* ——— Hotbar ——— */
         #hud {
@@ -333,59 +358,79 @@
             color: #fff; text-shadow: 1px 1px 0 #333;
         }
 
-        /* ——— Health & Hunger Bars ——— */
+        /* ——— Health & Hunger & XP Bars (top-right) ——— */
         #status-bars {
             position: fixed;
-            bottom: 74px;
-            left: 50%;
-            transform: translateX(-50%);
+            top: 12px;
+            right: 12px;
             display: flex;
-            justify-content: space-between;
-            width: 390px;
+            flex-direction: column;
+            gap: 6px;
             z-index: 10;
             pointer-events: none;
+            width: 180px;
         }
-        #health-bar, #hunger-bar {
+        .status-row {
             display: flex;
-            gap: 1px;
+            align-items: center;
+            gap: 6px;
         }
-        #hunger-bar { flex-direction: row-reverse; }
-
-        .heart, .shank {
-            width: 16px; height: 16px;
+        .status-icon {
+            font-size: 14px;
+            line-height: 1;
+            text-shadow: 1px 1px 0 #000, -1px -1px 0 #000;
+            flex-shrink: 0;
+            width: 18px;
+            text-align: center;
+        }
+        .status-track {
+            flex: 1;
+            height: 10px;
+            background: rgba(0, 0, 0, 0.55);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-radius: 2px;
+            overflow: hidden;
             position: relative;
-            image-rendering: pixelated;
         }
-        /* Hearts: Unicode based with text shadow for MC look */
-        .heart::after, .shank::after {
+        .status-fill {
+            height: 100%;
+            width: 0%;
+            border-radius: 1px;
+            transition: width 0.15s ease;
+        }
+        .status-value {
             position: absolute;
-            top: 0; left: 0;
-            font-size: 16px;
-            line-height: 16px;
-            text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000;
+            top: 0; left: 0; right: 0; bottom: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 8px;
+            font-weight: bold;
+            color: #fff;
+            text-shadow: 1px 1px 0 #000;
+            line-height: 1;
         }
-        .heart::after { content: '♥'; color: #555; }
-        .heart.full::after { color: #e02020; }
-        .heart.half::after { color: #e02020; text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000; }
-        .heart.half::before {
-            content: '♥';
-            position: absolute; top: 0; left: 0;
-            font-size: 16px; line-height: 16px;
-            color: #555;
-            text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000;
-            clip-path: inset(0 50% 0 0);
-            z-index: -1;
-        }
-        .shank::after { content: '🍖'; font-size: 13px; color: #555; filter: saturate(0) brightness(0.5); }
-        .shank.full::after { filter: none; }
-        .shank.half::after { filter: saturate(0.4) brightness(0.7); }
+        #health-fill { background: linear-gradient(180deg, #e84040, #b01818); }
+        #hunger-fill { background: linear-gradient(180deg, #d4943a, #a06818); }
+        #status-xp-fill { background: linear-gradient(180deg, #7dff4a, #4ab82a); }
 
-        /* Low health animation */
-        @keyframes heartBeat {
-            0%, 100% { transform: scale(1); }
-            50% { transform: scale(1.25); }
+        /* Low health pulse on the bar */
+        @keyframes barPulse {
+            0%, 100% { filter: brightness(1); }
+            50% { filter: brightness(1.4); }
         }
-        .heart.low { animation: heartBeat 0.4s infinite; }
+        .status-track.low-health {
+            animation: barPulse 0.5s infinite;
+        }
+        .status-xp-level {
+            font-size: 9px;
+            color: #7dff4a;
+            text-shadow: 1px 1px 0 #000;
+            font-weight: bold;
+            flex-shrink: 0;
+            width: 18px;
+            text-align: center;
+        }
 
         /* ——— Damage Flash ——— */
         #damage-flash {
@@ -473,17 +518,6 @@
             display: none;
         }
         #water-overlay.active { display: block; }
-
-        /* ——— Cave Darkness Overlay ——— */
-        #cave-overlay {
-            position: fixed;
-            top: 0; left: 0; right: 0; bottom: 0;
-            background: rgba(0, 0, 0, 1);
-            pointer-events: none;
-            z-index: 8;
-            opacity: 0;
-            transition: opacity 0.2s linear;
-        }
 
         /* ——— Night Overlay ——— */
         #night-overlay {
@@ -787,6 +821,212 @@
             opacity: 0.45;
             letter-spacing: 1px;
         }
+
+        /* ——— Resource HUD (Fortnite-style) ——— */
+        #resource-hud {
+            position: fixed;
+            bottom: 74px;
+            right: calc(50% - 220px);
+            display: flex;
+            gap: 6px;
+            z-index: 10;
+            pointer-events: none;
+        }
+        .resource-counter {
+            display: flex;
+            align-items: center;
+            gap: 3px;
+            background: rgba(0,0,0,0.55);
+            border: 1px solid rgba(255,255,255,0.15);
+            border-radius: 4px;
+            padding: 3px 8px 3px 5px;
+            min-width: 60px;
+        }
+        .res-icon {
+            font-size: 14px;
+            line-height: 1;
+        }
+        .res-amount {
+            font-size: 13px;
+            font-weight: bold;
+            color: #fff;
+            text-shadow: 1px 1px 0 #000;
+            font-family: monospace;
+            min-width: 20px;
+            text-align: right;
+        }
+        .res-color-swatch {
+            width: 12px;
+            height: 12px;
+            border-radius: 2px;
+            border: 1px solid rgba(255,255,255,0.3);
+        }
+
+        /* Resource gain popup */
+        .resource-gain-popup {
+            position: fixed;
+            z-index: 11;
+            pointer-events: none;
+            font-size: 14px;
+            font-weight: bold;
+            color: #7dff4a;
+            text-shadow: 1px 1px 0 #000, -1px -1px 0 #000;
+            animation: resGainFloat 1.2s ease-out forwards;
+            white-space: nowrap;
+        }
+        @keyframes resGainFloat {
+            0%   { opacity: 1; transform: translateY(0); }
+            70%  { opacity: 1; }
+            100% { opacity: 0; transform: translateY(-40px); }
+        }
+
+        /* ——— Resource-Based Crafting UI ——— */
+        .craft-categories {
+            display: flex;
+            gap: 2px;
+            flex-wrap: wrap;
+            justify-content: center;
+            margin-bottom: 6px;
+        }
+        .craft-cat-btn {
+            padding: 3px 8px;
+            font-size: 11px;
+            font-weight: bold;
+            background: #8b8b8b;
+            color: #3f3f3f;
+            border: 1px solid #666;
+            cursor: pointer;
+            border-radius: 2px;
+        }
+        .craft-cat-btn:hover { background: #a0a0a0; }
+        .craft-cat-btn.active {
+            background: #6a994e;
+            color: #fff;
+            border-color: #4a7a2e;
+        }
+        .craft-recipes {
+            max-height: 200px;
+            overflow-y: auto;
+            border: 2px inset #888;
+            background: #a0a0a0;
+            padding: 4px;
+        }
+        .craft-recipe-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 6px;
+            margin-bottom: 2px;
+            background: #b8b8b8;
+            border: 1px solid #999;
+            border-radius: 2px;
+            cursor: pointer;
+            transition: background 0.1s;
+        }
+        .craft-recipe-row:hover { background: #c8c8a0; }
+        .craft-recipe-row.disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+        .craft-recipe-row.disabled:hover { background: #b8b8b8; }
+        .craft-recipe-icon {
+            width: 28px; height: 28px;
+            border-radius: 2px;
+            flex-shrink: 0;
+        }
+        .craft-recipe-name {
+            font-size: 12px;
+            font-weight: bold;
+            color: #333;
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .craft-recipe-cost {
+            display: flex;
+            gap: 4px;
+            flex-shrink: 0;
+            align-items: center;
+        }
+        .craft-cost-item {
+            display: flex;
+            align-items: center;
+            gap: 1px;
+            font-size: 10px;
+            font-weight: bold;
+            color: #444;
+        }
+        .craft-cost-item.insufficient { color: #c03030; }
+        .craft-cost-swatch {
+            width: 10px;
+            height: 10px;
+            border-radius: 2px;
+            border: 1px solid rgba(0,0,0,0.2);
+        }
+        .craft-count-badge {
+            font-size: 10px;
+            color: #555;
+            margin-left: 2px;
+        }
+        .craft-btn {
+            padding: 2px 8px;
+            font-size: 10px;
+            font-weight: bold;
+            background: #6a994e;
+            color: #fff;
+            border: 1px solid #4a7a2e;
+            border-radius: 2px;
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+        .craft-btn:hover { background: #7ab05e; }
+        .craft-btn.disabled {
+            background: #777;
+            border-color: #555;
+            cursor: not-allowed;
+        }
+
+        /* Wider inv-panel when resource crafting is shown */
+        .inv-panel.resource-mode {
+            min-width: 420px;
+        }
+
+        /* ——— All Resources Panel (in inventory) ——— */
+        .resources-panel {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 2px;
+            margin-bottom: 6px;
+            padding: 4px;
+            background: #a0a0a0;
+            border: 2px inset #888;
+            max-height: 100px;
+            overflow-y: auto;
+        }
+        .res-panel-item {
+            display: flex;
+            align-items: center;
+            gap: 3px;
+            font-size: 10px;
+            font-weight: bold;
+            color: #333;
+            padding: 2px 4px;
+            background: #b8b8b8;
+            border-radius: 2px;
+        }
+        .res-panel-item .res-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .res-panel-item .res-val {
+            font-family: monospace;
+            min-width: 16px;
+            text-align: right;
+        }
     </style>
 </head>
 <body>
@@ -802,29 +1042,60 @@
     <div id="overlay">
         <h1>MINECRAFT</h1>
         <p>Click to play</p>
+        <div id="overlay-controls">
+            <button id="new-world-btn" class="overlay-btn" data-no-pointerlock="true">New World</button>
+        </div>
+        <div id="world-seed-display">Seed: --</div>
         <p style="margin-top:8px; font-size:14px; opacity:0.5;">
             WASD = Move &nbsp;|&nbsp; Space = Jump &nbsp;|&nbsp; Mouse = Look &nbsp;|&nbsp; Shift = Sprint<br>
-            Left/Right Click = Break/Place &nbsp;|&nbsp; 1-9 = Hotbar &nbsp;|&nbsp; E = Inventory<br>
-            Right-click Crafting Table = 3x3 Crafting &nbsp;|&nbsp; Right-click Furnace = Smelt<br>
-            Right-click with food = Eat &nbsp;|&nbsp; Right-click with armor = Equip<br>
-            Right-click Bed at night = Sleep &nbsp;|&nbsp; Flint &amp; Steel = Light Nether Portal<br>
-            Stand in portal 3s = Travel to Nether &nbsp;|&nbsp; Left-click mobs = Attack
+            Left Click = Break/Chop &nbsp;|&nbsp; Right Click = Place/Interact &nbsp;|&nbsp; 1-9 = Hotbar<br>
+            E = Inventory &amp; Crafting &nbsp;|&nbsp; Right-click Crafting Table = Full Recipes<br>
+            Chop trees for Wood &nbsp;|&nbsp; Mine blocks for Stone/Ore resources<br>
+            Right-click Furnace = Smelt &nbsp;|&nbsp; Right-click Bed = Sleep
         </p>
     </div>
     <div id="hud"></div>
+    <div id="resource-hud">
+        <div class="resource-counter" id="res-wood">
+            <span class="res-color-swatch" style="background:#bc9862"></span>
+            <span class="res-amount">0</span>
+        </div>
+        <div class="resource-counter" id="res-stone">
+            <span class="res-color-swatch" style="background:#888"></span>
+            <span class="res-amount">0</span>
+        </div>
+        <div class="resource-counter" id="res-iron">
+            <span class="res-color-swatch" style="background:#d8d8d8"></span>
+            <span class="res-amount">0</span>
+        </div>
+    </div>
     <div id="status-bars">
-        <div id="health-bar"></div>
-        <div id="hunger-bar"></div>
+        <div class="status-row" id="health-row">
+            <span class="status-icon" style="color:#e03030">♥</span>
+            <div class="status-track" id="health-track">
+                <div class="status-fill" id="health-fill"></div>
+                <div class="status-value" id="health-value">100</div>
+            </div>
+        </div>
+        <div class="status-row" id="hunger-row">
+            <span class="status-icon">🍖</span>
+            <div class="status-track" id="hunger-track">
+                <div class="status-fill" id="hunger-fill"></div>
+                <div class="status-value" id="hunger-value">100</div>
+            </div>
+        </div>
+        <div class="status-row" id="xp-row">
+            <span class="status-icon" style="color:#7dff4a">✦</span>
+            <div class="status-track" id="status-xp-track">
+                <div class="status-fill" id="status-xp-fill"></div>
+                <div class="status-value" id="status-xp-value">Lv 0</div>
+            </div>
+        </div>
     </div>
     <div id="armor-bar"></div>
-    <div id="xp-bar-container">
-        <div id="xp-bar"><div id="xp-fill"></div></div>
-        <div id="xp-level"></div>
-    </div>
     <div id="damage-flash"></div>
     <div id="burn-overlay"></div>
     <div id="water-overlay"></div>
-    <div id="cave-overlay"></div>
     <div id="night-overlay"></div>
     <div id="sleep-overlay">
         <div class="sleep-text">Sleeping...</div>
@@ -844,10 +1115,21 @@
             <div class="inv-title" id="inv-title">Inventory</div>
 
             <div class="craft-area" id="craft-area">
-                <div class="inv-grid craft-grid-2" id="craft-grid"></div>
-                <div class="craft-arrow">&#10132;</div>
-                <div class="craft-result" id="craft-result"></div>
+                <!-- Resource crafting mode (default) -->
+                <div id="resource-craft-panel" style="width:100%">
+                    <div class="craft-categories" id="craft-categories"></div>
+                    <div class="craft-recipes" id="craft-recipes"></div>
+                </div>
+                <!-- Legacy grid mode (hidden, kept for potential future use) -->
+                <div id="legacy-craft-panel" style="display:none">
+                    <div class="inv-grid craft-grid-2" id="craft-grid"></div>
+                    <div class="craft-arrow">&#10132;</div>
+                    <div class="craft-result" id="craft-result"></div>
+                </div>
             </div>
+
+            <!-- Resources overview panel -->
+            <div class="resources-panel" id="resources-panel"></div>
 
             <div class="furnace-area" id="furnace-area">
                 <div class="furnace-column">
@@ -883,6 +1165,22 @@
             "three": "https://cdn.jsdelivr.net/npm/three@0.163.0/build/three.module.js"
         }
     }
+    </script>
+    <script>
+        window.onerror = function(msg, src, line, col, err) {
+            const el = document.getElementById('loading-status');
+            if (el) el.textContent = 'JS Error: ' + msg + ' (' + (src||'').split('/').pop() + ':' + line + ')';
+            const title = document.getElementById('loading-title');
+            if (title) title.textContent = 'Error';
+            console.error('GAME ERROR:', msg, src, line, col, err);
+        };
+        window.addEventListener('unhandledrejection', function(e) {
+            const el = document.getElementById('loading-status');
+            if (el) el.textContent = 'Promise Error: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason));
+            const title = document.getElementById('loading-title');
+            if (title) title.textContent = 'Error';
+            console.error('UNHANDLED PROMISE:', e.reason);
+        });
     </script>
     <script type="module" src="src/main.js"></script>
 </body>
